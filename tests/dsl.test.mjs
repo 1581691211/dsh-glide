@@ -24,6 +24,11 @@ test('desktop actions parse into companion arguments', () => {
     action('down', { button: 'left' }), action('up', { button: 'right' }),
     action('selection', { operation: 'copy' }), action('selection', { operation: 'cut' }),
   ])
+  assert.deepEqual(parseDSL('move 100,200 fast; move 300,400 instant; move 500,600 slow'), [
+    action('move', { x: 100, y: 200, speed: 'fast' }),
+    action('move', { x: 300, y: 400, speed: 'instant' }),
+    action('move', { x: 500, y: 600, speed: 'slow' }),
+  ])
 })
 
 test('annotation, clear, and wait commands', () => {
@@ -40,7 +45,7 @@ test('annotation, clear, and wait commands', () => {
 
 test('strict grammar rejects malformed commands with a segment number', () => {
   for (const invalid of [
-    'move', 'move 1.5,2', 'move 1,2,3', 'move 9007199254740992,0', 'click x1', 'click right 1',
+    'move', 'move 1.5,2', 'move 1,2,3', 'move 1,2 warp', 'move 9007199254740992,0', 'click x1', 'click right 1',
     'click left1,2', 'down right junk', 'up 1,2 extra', 'double_click right', 'scroll 1.5', 'scroll 1,2,3',
     'scroll 19000000', 'type', 'hotkey Ctrl++A', 'hotkey Ctrl+F25', 'hotkey xpto', 'selection delete',
     'box 1,2,0,3', 'box 1,2,3,-1', 'box 1,2,3,4 red', 'text 1,2: ', 'text 1,2 label',

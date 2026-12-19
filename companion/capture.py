@@ -1,13 +1,108 @@
 """Capture the Windows desktop using physical, virtual-desktop coordinates."""
 
+import atexit
 import base64
 import ctypes
+from ctypes import wintypes
 import hashlib
 import io
 import math
 import sys
+import threading
+import time
 
-from PIL import Image, ImageDraw, ImageGrab
+from PIL import Image, ImageChops, ImageDraw, ImageGrab
+
+from .layered import _BitmapInfoHeader, _bind, _checked
+
+
+class _FastScreenGrabber:
+    """Reuse a top-down 32-bit DIB and memory DC across desktop grabs."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._memory = self._bitmap = self._previous = None
+        self._bits = ctypes.c_void_p()
+        self._size = None
+        self._initialized = False
+
+    def _initialize(self):
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        handle, hwnd = wintypes.HANDLE, wintypes.HWND
+        self._metrics = _bind(user, "GetSystemMetrics", ctypes.c_int, ctypes.c_int)
+        self._get_dc = _bind(user, "GetDC", handle, hwnd)
+        self._release_dc = _bind(user, "ReleaseDC", ctypes.c_int, hwnd, handle)
+        self._create_dc = _bind(gdi, "CreateCompatibleDC", handle, handle)
+        self._delete_dc = _bind(gdi, "DeleteDC", wintypes.BOOL, handle)
+        self._create_dib = _bind(gdi, "CreateDIBSection", handle, handle,
+                                 ctypes.POINTER(_BitmapInfoHeader), wintypes.UINT,
+                                 ctypes.POINTER(ctypes.c_void_p), handle, wintypes.DWORD)
+        self._select = _bind(gdi, "SelectObject", handle, handle, handle)
+        self._delete_object = _bind(gdi, "DeleteObject", wintypes.BOOL, handle)
+        self._blt = _bind(gdi, "BitBlt", wintypes.BOOL, handle, ctypes.c_int, ctypes.c_int,
+                          ctypes.c_int, ctypes.c_int, handle, ctypes.c_int, ctypes.c_int,
+                          wintypes.DWORD)
+        self._flush = _bind(gdi, "GdiFlush", wintypes.BOOL)
+        self._initialized = True
+
+    def _free_bitmap(self):
+        if self._previous:
+            self._select(self._memory, self._previous)
+        if self._bitmap:
+            self._delete_object(self._bitmap)
+        self._previous = self._bitmap = self._size = None
+        self._bits = ctypes.c_void_p()
+
+    def _close(self):
+        self._free_bitmap()
+        if self._memory:
+            self._delete_dc(self._memory)
+            self._memory = None
+
+    def close(self):
+        with self._lock:
+            self._close()
+
+    def grab(self, x, y, width, height):
+        with self._lock:
+            if not self._initialized:
+                self._initialize()
+            # The display topology may have changed since capture validated
+            # the region. BitBlt only clips the destination rectangle.
+            left, top, w, h = (self._metrics(i) for i in (76, 77, 78, 79))
+            if x < left or y < top or x + width > left + w or y + height > top + h:
+                raise OSError("desktop bounds changed during capture")
+            screen = _checked(self._get_dc(None))
+            try:
+                if not self._memory:
+                    self._memory = _checked(self._create_dc(screen))
+                if self._size != (width, height):
+                    self._free_bitmap()
+                    info = _BitmapInfoHeader(ctypes.sizeof(_BitmapInfoHeader), width, -height, 1, 32)
+                    self._bitmap = _checked(self._create_dib(
+                        screen, ctypes.byref(info), 0, ctypes.byref(self._bits), None, 0))
+                    self._previous = _checked(self._select(self._memory, self._bitmap))
+                    self._size = (width, height)
+                # Match ImageGrab's default SRCCOPY capture. Flush GDI before
+                # accessing the DIB directly from CPU memory.
+                _checked(self._blt(self._memory, 0, 0, width, height, screen, x, y, 0x00CC0020))
+                _checked(self._flush())
+                pixels = (ctypes.c_ubyte * (width * height * 4)).from_address(self._bits.value)
+                # BGRX -> RGB copies the pixels, so future grabs cannot mutate this image.
+                return Image.frombuffer("RGB", (width, height), pixels, "raw", "BGRX", 0, 1)
+            except Exception:
+                self._close()
+                raise
+            finally:
+                self._release_dc(None, screen)
+
+
+_fast_grabber = _FastScreenGrabber()
+atexit.register(_fast_grabber.close)
+# Keep the most recent raw frame so a caller's previous capture hash can
+# identify a baseline even if the screen has already changed before waiting.
+_last_frame = None
 
 
 def enable_dpi_awareness():
@@ -78,15 +173,7 @@ def _draw_grid(image, x, y, width, height, spacing):
         draw.text((3, py + 3), str(coordinate), fill="white", stroke_width=1, stroke_fill="black")
 
 
-def capture(region=None, scale=1.0, grid=False, format="png", quality=90, max_dimension=None):
-    """Return a base64 image in ``data``, with its dimensions and byte hash.
-
-    Regions are (x, y, width, height) in desktop pixels. Grid labels use
-    desktop coordinates; a positive integer grid sets its pixel spacing.
-    When ``max_dimension`` is set, the image is downsampled further so its
-    longest side does not exceed ``max_dimension`` and the effective ``scale``
-    is reported in the result.
-    """
+def _capture_settings(region, scale, grid, format, quality, max_dimension):
     scale = number(scale, "scale", 0.25, 1.0)
     if max_dimension is not None:
         max_dimension = integer(max_dimension, "max_dimension")
@@ -113,11 +200,6 @@ def capture(region=None, scale=1.0, grid=False, format="png", quality=90, max_di
         raise RuntimeError("desktop is unavailable")
     if x < left or y < top or x + width > left + desktop_width or y + height > top + desktop_height:
         raise ValueError("region is outside the virtual desktop")
-    bbox = None if region is None else (x, y, x + width, y + height)
-    image = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
-    if image.size != (width, height):
-        # Display topology can change between reading metrics and capturing.
-        raise RuntimeError("desktop dimensions changed during capture")
     effective_scale = scale
     longest = max(width, height)
     if max_dimension is not None and round(longest * effective_scale) > max_dimension:
@@ -127,10 +209,29 @@ def capture(region=None, scale=1.0, grid=False, format="png", quality=90, max_di
     if max_dimension is not None:
         target_w = min(target_w, max_dimension)
         target_h = min(target_h, max_dimension)
-    size = (target_w, target_h)
+    return (x, y, width, height), region is None, (target_w, target_h), effective_scale, spacing, format, quality
+
+
+def _grab_rgb(bounds, whole_desktop):
+    x, y, width, height = bounds
+    try:
+        image = _fast_grabber.grab(x, y, width, height)
+    except Exception:
+        bbox = None if whole_desktop else (x, y, x + width, y + height)
+        image = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+    if image.size != (width, height):
+        # Display topology can change between reading metrics and capturing.
+        raise RuntimeError("desktop dimensions changed during capture")
+    return image
+
+
+def _encode_capture(image, settings):
+    bounds, _, size, effective_scale, spacing, format, quality = settings
+    x, y, width, height = bounds
     if size != image.size:
         image = image.resize(size, Image.Resampling.LANCZOS)
     if spacing is not None:
+        image = image.copy()
         _draw_grid(image, x, y, width, height, spacing)
     buffer = io.BytesIO()
     options = {"quality": quality} if format == "jpeg" else {}
@@ -146,3 +247,95 @@ def capture(region=None, scale=1.0, grid=False, format="png", quality=90, max_di
         "origin": {"x": x, "y": y},
         "scale": round(effective_scale, 6),
     }
+
+
+def capture(region=None, scale=1.0, grid=False, format="png", quality=90, max_dimension=None):
+    """Return a base64 image, desktop coordinates, dimensions and byte hash.
+
+    A positive integer grid sets its spacing in desktop pixels. The effective
+    scale includes any additional downsampling to max_dimension.
+    """
+    global _last_frame
+    settings = _capture_settings(region, scale, grid, format, quality, max_dimension)
+    frame = _grab_rgb(*settings[:2])
+    result = _encode_capture(frame, settings)
+    _last_frame = (result["sha256"], settings[0], frame)
+    return result
+
+
+def compute_changed_bbox(prev_rgb, curr_rgb, grid_step=16):
+    """Return the changed pixel bounds, rounded out to grid cells, or None."""
+    grid_step = integer(grid_step, "grid_step")
+    if grid_step < 1:
+        raise ValueError("grid_step must be positive")
+    if prev_rgb.size != curr_rgb.size:
+        return {"x": 0, "y": 0, "width": curr_rgb.width, "height": curr_rgb.height}
+    bbox = ImageChops.difference(prev_rgb, curr_rgb).getbbox()
+    if bbox is None:
+        return None
+    left, top, right, bottom = bbox
+    x, y = left // grid_step * grid_step, top // grid_step * grid_step
+    right = min(curr_rgb.width, math.ceil(right / grid_step) * grid_step)
+    bottom = min(curr_rgb.height, math.ceil(bottom / grid_step) * grid_step)
+    return {"x": x, "y": y, "width": right - x, "height": bottom - y}
+
+
+def wait_for_frame(region=None, scale=1.0, grid=False, format="jpeg", quality=82,
+                   max_dimension=1280, previous_sha256=None, timeout_ms=320,
+                   poll_ms=25, settle_ms=60, *, _stop_event=None):
+    """Wait for a changed capture hash to remain stable, up to the deadline.
+
+    Without a previous hash, the first grab is the baseline. Changed bounds
+    describe the unscaled desktop pixels when that baseline frame is available.
+    """
+    global _last_frame
+    number(timeout_ms, "timeout_ms", 0, 300000)
+    number(poll_ms, "poll_ms", 1, 300000)
+    number(settle_ms, "settle_ms", 0, 300000)
+    if previous_sha256 is not None and not isinstance(previous_sha256, str):
+        raise ValueError("previous_sha256 must be a string")
+    settings = _capture_settings(region, scale, grid, format, quality, max_dimension)
+    started = time.monotonic()
+    deadline = started + timeout_ms / 1000
+    next_poll = started + poll_ms / 1000
+    previous = _last_frame
+    frame = _grab_rgb(*settings[:2])
+    result = _encode_capture(frame, settings)
+    baseline_hash = result["sha256"] if previous_sha256 is None else previous_sha256
+    baseline = frame if result["sha256"] == baseline_hash else None
+    if baseline is None and previous is not None and previous[:2] == (baseline_hash, settings[0]):
+        baseline = previous[2]
+    last_change = time.monotonic()
+
+    while True:
+        now = time.monotonic()
+        changed = result["sha256"] != baseline_hash
+        remaining = deadline - now
+        if remaining <= 0 or (changed and now - last_change >= settle_ms / 1000):
+            break
+        delay = min(max(0, next_poll - now), remaining)
+        if _stop_event is not None:
+            if _stop_event.wait(delay):
+                break
+        else:
+            time.sleep(delay)
+        next_poll = time.monotonic() + poll_ms / 1000
+        current = _grab_rgb(*settings[:2])
+        if ImageChops.difference(frame, current).getbbox() is not None:
+            frame = current
+            updated = _encode_capture(frame, settings)
+            if updated["sha256"] != result["sha256"]:
+                last_change = time.monotonic()
+            result = updated
+            if result["sha256"] == baseline_hash and baseline is None:
+                baseline = frame
+
+    _last_frame = (result["sha256"], settings[0], frame)
+    result["changed"] = result["sha256"] != baseline_hash
+    if result["changed"] and baseline is not None:
+        bbox = compute_changed_bbox(baseline, frame)
+        if bbox is not None:
+            bbox["x"] += settings[0][0]
+            bbox["y"] += settings[0][1]
+            result["changed_bbox"] = bbox
+    return result

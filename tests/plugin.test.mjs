@@ -144,7 +144,7 @@ test('config-enabled live plugin controls and annotates, then stop/resume and un
   assert.equal(annotation.ok, true)
   const session = await host.call('session')
   assert(session.running)
-  assert(session.recentAudit.some(entry => entry.path === '/action' && entry.ok))
+  assert(session.recentAudit.some(entry => entry.path === '/batch' && entry.ok))
   // The pill follows the task: raised as "Working" and lowered when it ends.
   assert(session.recentAudit.some(entry => entry.path === '/pill' && entry.ok))
   assert.equal((await host.call('session', {}, 'b')).recentAudit.length, 0)
@@ -304,4 +304,63 @@ test('voice routes start/status/stop against live dry-run companion and optional
   assert.equal(prompted.length, 1)
   assert.equal(prompted[0].sessionId, 'a')
   assert.equal(prompted[0].content[0].text, stopped.text)
+})
+
+test('glide_control observeAfter attaches DisplayFrameFence screenshot in one turn, and voice+screen sends image', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  const prompted = []
+  host.ctx.sessions = new Map([
+    ['fast-s', { header: { config: { provider: 'p-vision', model: 'm-vision' } } }],
+  ])
+  host.ctx.llm = {
+    async resolveModelInfo() {
+      return { inputModalities: ['text', 'image'] }
+    },
+  }
+  host.ctx.attachments = {
+    async saveImages(images) {
+      return [{ id: `att-${images.length}`, mediaType: images[0].mediaType }]
+    },
+  }
+  host.ctx.sessionController = {
+    async prompt(req) {
+      prompted.push(req)
+      return { accepted: true }
+    },
+  }
+  apply(host.ctx, { enabled: true, guardian: 'auto', companion })
+
+  const toggled = await host.route('toggle', {
+    id: 'fast-s',
+    body: { cursorSpeed: 'instant', observeAfter: true },
+  })
+  assert.equal(toggled.status, 200)
+  assert.equal(toggled.cursorSpeed, 'instant')
+  assert.equal(toggled.observeAfter, true)
+
+  // Single glide_control call executes 3 moves locally AND returns settled screenshot attachment.
+  const combined = await host.call(
+    'control',
+    { commands: 'move 10,20 instant; move 30,40 fast; click left 30,40', observeAfter: { scale: 0.25, timeoutMs: 60 } },
+    'fast-s',
+  )
+  assert.equal(combined.ok, true)
+  assert.equal(combined.completed, 3)
+  assert.equal(combined.total, 3)
+  assert(combined.observation && combined.observation.width > 0)
+  assert.equal(combined.attachment.mediaType, 'image/jpeg')
+  const blocks = host.tools.get('glide_control').output.render({}, combined)
+  assert.equal(blocks.length, 2)
+  assert.equal(blocks[1].type, 'image')
+
+  // Voice pre-capture + autoSend with includeScreen attaches screenshot on the very first prompt.
+  assert.equal((await host.route('voice/start', { id: 'fast-s', body: { captureScreen: true } })).recording, true)
+  const sent = await host.route('voice/stop', { id: 'fast-s', body: { autoSend: true, includeScreen: true } })
+  assert.equal(sent.ok, true)
+  assert.equal(sent.sent, true)
+  assert.equal(sent.attachedScreen, true)
+  assert.equal(prompted.length, 1)
+  assert.equal(prompted[0].content.length, 2)
+  assert.equal(prompted[0].content[1].type, 'image')
 })

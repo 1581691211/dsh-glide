@@ -12,6 +12,17 @@ from .visuals import (ANNOTATION_MARGIN, render_box_annotation, render_cursor,
                       render_guardian, render_pill, render_text_annotation)
 
 
+CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.045, "normal": 0.11, "slow": 0.22}
+
+
+def cursor_duration(speed):
+    if speed is None:
+        speed = "normal"
+    if not isinstance(speed, str) or speed not in CURSOR_SPEEDS:
+        raise ValueError("unknown cursor speed")
+    return CURSOR_SPEEDS[speed]
+
+
 class TaskPill:
     """Topmost glass task status window with a pulsing emblem and Stop control."""
 
@@ -98,6 +109,7 @@ class GhostCursor:
         self._target = None
         self._start = None
         self._started = 0.0
+        self._duration = CURSOR_SPEEDS["normal"]
         self._frame = None
         self._confirming = False
         self._idle_image, self._hotspot = render_cursor()
@@ -108,11 +120,12 @@ class GhostCursor:
             self.root.after_cancel(self._frame)
             self._frame = None
 
-    def move(self, x, y):
+    def move(self, x, y, duration=CURSOR_SPEEDS["normal"]):
         self._cancel_frame()
         self._target = (x, y)
         self._start = self.position or self._target
         self._started = time.monotonic()
+        self._duration = duration
         self._tick()
 
     def set_confirming(self, confirming):
@@ -126,7 +139,7 @@ class GhostCursor:
     def _tick(self):
         self._frame = None
         now = time.monotonic()
-        progress = min(1.0, (now - self._started) / 0.15)
+        progress = min(1.0, (now - self._started) / self._duration) if self._duration else 1.0
         eased = 1 - (1 - progress) ** 3
         self.position = tuple(a + (b - a) * eased for a, b in zip(self._start, self._target))
         image = self._idle_image
@@ -273,14 +286,15 @@ class Overlay:
         self._desktop.close()
         self.root.destroy()
 
-    def move(self, x, y):
+    def move(self, x, y, speed=None):
         x, y = integer(x, "x"), integer(y, "y")
+        duration = cursor_duration(speed)
         with self._lock:
             self.cursor = (x, y)
-            self._post(self._animate_cursor, x, y)
+            self._post(self._animate_cursor, x, y, duration)
 
-    def _animate_cursor(self, x, y):
-        self._ghost_cursor.move(x, y)
+    def _animate_cursor(self, x, y, duration):
+        self._ghost_cursor.move(x, y, duration)
 
     def annotate(self, kind, x, y, width=None, height=None, text=None, color="#00c8ff"):
         x, y = integer(x, "x"), integer(y, "y")
@@ -439,7 +453,7 @@ class Guardian:
         with self._condition:
             return self._pending is not None
 
-    def begin(self, x, y, summary="Allow action?"):
+    def begin(self, x, y, summary="Allow action?", speed=None):
         integer(x, "x")
         integer(y, "y")
         with self._condition:
@@ -452,7 +466,7 @@ class Guardian:
                 self._result = "stopped"
                 return request_id
             try:
-                self.overlay.move(x, y)
+                self.overlay.move(x, y, speed=speed)
                 self.overlay.show_confirmation(request_id, x, y, self._decide, summary=summary)
             except Exception:
                 self._pending = None
@@ -476,9 +490,9 @@ class Guardian:
                 self._pending = None
                 self._result = None
 
-    def check(self, x, y, timeout=30, summary="Allow action?"):
+    def check(self, x, y, timeout=30, summary="Allow action?", speed=None):
         number(timeout, "timeout", 0, 300)
-        return self.wait(self.begin(x, y, summary=summary), timeout)
+        return self.wait(self.begin(x, y, summary=summary, speed=speed), timeout)
 
     def _resolve(self, result, request_id=None):
         with self._condition:

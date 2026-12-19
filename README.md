@@ -53,7 +53,7 @@ Once enabled for the current session via the **Glide** pill in the DSH composer:
 
 1. **`glide_observe`** — DPI-aware full-screen or region capture with token-safe defaults (`jpeg` quality `82`, `maxDimension: 1280`), optional `scale` (`0.25–1.0`), coordinate grid overlay, effective `scale` + `source` dimensions, and structured `noticeReason` fallback for text-only models.
 2. **`glide_annotate`** — Draw non-blocking highlight boxes, text callouts (`text X,Y` uses **top-left / `nw` anchor**, ~24px tall — place labels above a box with `Y - 28`), glide the virtual cursor, or clear the transparent overlay without emitting any real mouse/keyboard input.
-3. **`glide_control`** — Execute compact **Glide DSL** commands protected by the **Guardian** two-phase confirmation state machine (`confirm` by default; `auto` optional).
+3. **`glide_control`** — Execute compact **Glide DSL** commands (including `move X,Y [instant|fast|normal|slow]`) in a single local `POST /batch` pipeline protected by **Guardian** (`confirm` + session trust window, or `auto`). Pass `observeAfter: true` (or enable **Auto-Observe** in the composer popover) to wait for screen settle via **DisplayFrameFence** and attach the post-action screenshot in the same turn — halving LLM round-trips.
 4. **`glide_session`** — Inspect companion status, update the floating `TaskPill` banner, trigger emergency `stop`, or `resume` after a stop.
 
 ---
@@ -143,8 +143,9 @@ Click the **microphone** button next to the **Glide** pill in the DSH composer t
 ## Roadmap
 
 - [x] **Phase 1**: Transparent Win32 click-through overlay, virtual cursor, TaskPill, Guardian two-phase confirmation + session trust window, `InputGuard` `SendInput`, DSH Cordis plugin & composer pill
-- [x] **Phase 2**: Skydive-grade per-pixel alpha Win32 visual engine (Figma/Skydive collaborative cursor, frosted glass TaskPill & Guardian cards) + pluggable Win32 voice capture & STT composer injection
-- [ ] **Phase 3**: Session action timeline replay & `dsh-market` release
+- [x] **Phase 2**: Skydive-grade per-pixel alpha Win32 visual engine (minimal collaborative cursor, frosted glass TaskPill & Guardian cards) + pluggable Win32 voice capture & STT composer injection
+- [x] **Phase 3 (v0.3.0 Speed Engine)**: Reusable Win32 GDI fast capture + `DisplayFrameFence` settle & `changed_bbox`, single-HTTP `/batch` local pipeline + `move [SPEED]`, `observeAfter` one-turn action+screenshot, and voice pre-capture direct send
+- [ ] **Phase 4**: Optional Gemini Live full-duplex WebSocket mode, Windows UIA hybrid element grounding, global double-Esc kill switch, and universal MCP server wrapper
 
 ## License
 

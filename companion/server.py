@@ -10,9 +10,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
-from .capture import capture, integer, number
+from .capture import capture, integer, number, wait_for_frame
 from .executor import InputController, InputStopped
-from .overlay import Guardian, GuardianBusy, Overlay
+from .overlay import Guardian, GuardianBusy, Overlay, cursor_duration
 from .voice import VoiceBusy, VoiceCancelled, VoiceEngine, VoiceIdle
 
 
@@ -44,6 +44,15 @@ def _action_summary(method, arguments, x, y):
     return f"Selection {arguments['operation']}"
 
 
+def _validate_action_policy(guardian, timeout, trust_seconds, session):
+    if guardian not in ("confirm", "auto"):
+        raise ValueError("guardian must be confirm or auto")
+    number(timeout, "timeout", 0, 300)
+    number(trust_seconds, "trust_seconds", 0, 3600)
+    if session is not None and not isinstance(session, str):
+        raise ValueError("session must be a string")
+
+
 class CompanionServer(ThreadingHTTPServer):
     """Own a companion session. Construct on the main thread for Tk."""
 
@@ -64,6 +73,7 @@ class CompanionServer(ThreadingHTTPServer):
         self.shutdown_event = threading.Event()
         self._stopped = threading.Event()
         self._stop_lock = threading.RLock()
+        self._batch_active = False
         # Session id -> monotonic deadline the user already approved once.
         self._trust = {}
         self._trust_lock = threading.Lock()
@@ -87,21 +97,21 @@ class CompanionServer(ThreadingHTTPServer):
                 "dry_run": self.dry_run, "headless": self.headless}
 
     def action(self, method, arguments=None, guardian="confirm", timeout=30,
-               trust_seconds=0, session=None):
+               trust_seconds=0, session=None, speed=None):
         if not isinstance(method, str) or method not in ACTION_METHODS:
             raise ValueError("unknown action method")
         if arguments is None:
             arguments = {}
         if not isinstance(arguments, dict):
             raise ValueError("arguments must be an object")
-        if guardian not in ("confirm", "auto"):
-            raise ValueError("guardian must be confirm or auto")
-        number(timeout, "timeout", 0, 300)
-        number(trust_seconds, "trust_seconds", 0, 3600)
+        _validate_action_policy(guardian, timeout, trust_seconds, session)
         if session is None:
             session = ""
-        elif not isinstance(session, str):
-            raise ValueError("session must be a string")
+        cursor_duration(speed)
+        if method == "move" and "speed" in arguments:
+            arguments = arguments.copy()
+            speed = arguments.pop("speed")
+            cursor_duration(speed)
         action = getattr(self.controller, method)
         inspect.signature(action).bind(**arguments)
 
@@ -124,11 +134,16 @@ class CompanionServer(ThreadingHTTPServer):
                 # expose the original three-argument signature. Bind before
                 # calling so an internal TypeError cannot replay a decision.
                 try:
-                    inspect.signature(check).bind(x, y, timeout, summary=summary)
+                    inspect.signature(check).bind(x, y, timeout, summary=summary, speed=speed)
                 except (TypeError, ValueError):
-                    decision = check(x, y, timeout)
+                    try:
+                        inspect.signature(check).bind(x, y, timeout, summary=summary)
+                    except (TypeError, ValueError):
+                        decision = check(x, y, timeout)
+                    else:
+                        decision = check(x, y, timeout, summary=summary)
                 else:
-                    decision = check(x, y, timeout, summary=summary)
+                    decision = check(x, y, timeout, summary=summary, speed=speed)
                 if decision != "approved":
                     return {"ok": False, "decision": decision}
                 if trust_seconds:
@@ -143,11 +158,11 @@ class CompanionServer(ThreadingHTTPServer):
             elif x_arg is not None and y_arg is not None:
                 integer(x_arg, "x")
                 integer(y_arg, "y")
-                self.overlay.move(x_arg, y_arg)
+                self.overlay.move(x_arg, y_arg, speed=speed)
         elif x_arg is not None and y_arg is not None:
             integer(x_arg, "x")
             integer(y_arg, "y")
-            self.overlay.move(x_arg, y_arg)
+            self.overlay.move(x_arg, y_arg, speed=speed)
 
         try:
             if self._stopped.is_set():
@@ -156,6 +171,81 @@ class CompanionServer(ThreadingHTTPServer):
         except InputStopped:
             return {"ok": False, "decision": "stopped"}
         return {"ok": True}
+
+    def batch(self, commands, guardian="confirm", timeout=30, trust_seconds=0,
+              session=None, cursor_speed="fast", observe_after=False):
+        """Execute ordered local commands with the same Guardian policy as /action."""
+        if not isinstance(commands, list):
+            raise ValueError("commands must be a list")
+        _validate_action_policy(guardian, timeout, trust_seconds, session)
+        cursor_duration(cursor_speed)
+        if type(observe_after) is bool:
+            observation_options = {} if observe_after else None
+        elif isinstance(observe_after, dict):
+            observation_options = observe_after
+        else:
+            raise ValueError("observe_after must be a boolean or an object")
+        if observation_options is not None:
+            inspect.signature(wait_for_frame).bind(_stop_event=self._stopped, **observation_options)
+
+        with self._stop_lock:
+            if self._batch_active:
+                raise GuardianBusy("a batch is already running")
+            self._batch_active = True
+
+        completed = 0
+        total = len(commands)
+        success = False
+        try:
+            for command in commands:
+                if self._stopped.is_set():
+                    raise InputStopped("input stopped")
+                if not isinstance(command, dict):
+                    raise ValueError("each command must be an object")
+                kind = command.get("kind")
+                arguments = {key: value for key, value in command.items() if key != "kind"}
+                if kind == "action":
+                    arguments.setdefault("speed", cursor_speed)
+                    result = self.action(guardian=guardian, timeout=timeout,
+                                         trust_seconds=trust_seconds, session=session, **arguments)
+                    if not result["ok"]:
+                        return {**result, "completed": completed, "total": total}
+                elif kind == "wait":
+                    ms = integer(arguments.get("ms"), "ms")
+                    number(ms, "ms", 0, 2147483647)
+                    if self._stopped.wait(ms / 1000):
+                        raise InputStopped("input stopped")
+                elif kind in ("box", "text", "clear"):
+                    with self._stop_lock:
+                        if self._stopped.is_set():
+                            raise InputStopped("input stopped")
+                        if kind == "clear":
+                            self.overlay.clear(**arguments)
+                        else:
+                            self.overlay.annotate(kind=kind, **arguments)
+                else:
+                    raise ValueError("unknown batch command kind")
+                completed += 1
+
+            if self._stopped.is_set():
+                raise InputStopped("input stopped")
+            result = {"ok": True, "completed": completed, "total": total}
+            if observation_options is not None:
+                result["observation"] = wait_for_frame(_stop_event=self._stopped,
+                                                       **observation_options)
+            if self._stopped.is_set():
+                raise InputStopped("input stopped")
+            success = True
+            return result
+        except InputStopped:
+            return {"ok": False, "decision": "stopped", "completed": completed, "total": total}
+        finally:
+            try:
+                if not success:
+                    self.controller.release_all()
+            finally:
+                with self._stop_lock:
+                    self._batch_active = False
 
     def stop_actions(self):
         with self._stop_lock:
@@ -201,6 +291,8 @@ class CompanionServer(ThreadingHTTPServer):
         with self._stop_lock:
             if self.shutdown_event.is_set():
                 raise ValueError("companion is shutting down")
+            if self._batch_active and self._stopped.is_set():
+                raise ValueError("wait for the stopped batch to finish before resuming")
             self.controller.reset_stop()
             self.guardian.reset_stop()
             self._stopped.clear()
@@ -284,6 +376,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return 200, {"ok": True, **capture(**body)}
         if self.path == "/action":
             return 200, server.action(**body)
+        if self.path == "/batch":
+            return 200, server.batch(**body)
         if self.path == "/voice/start":
             return 200, server.voice_start(**body)
         if self.path == "/voice/stop":

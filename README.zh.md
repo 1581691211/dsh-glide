@@ -53,7 +53,7 @@ flowchart LR
 
 1. **`glide_observe`**：DPI 感知全屏/区域截屏，默认开启防 Token 膨胀策略（`jpeg` 质量 `82`、最长边上限 `maxDimension: 1280`），返回真实生效的 `scale` 与原始物理尺寸 `source`，纯文本模型自动附带结构化 `noticeReason` 降级原因。
 2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字（`text X,Y` 使用**左上角 `nw` 锚点**，字高约 24px；若想贴在矩形框正上方请用 `框顶 Y - 28`）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
-3. **`glide_control`**：执行紧凑的 **Glide DSL** 桌面操作指令，默认受 **Guardian 两阶段确认** 保护（可切换 `confirm` / `auto`）。
+3. **`glide_control`**：通过单次本地 `POST /batch` 流水线极速执行紧凑 **Glide DSL** 指令（支持 `move X,Y [instant|fast|normal|slow]`），默认受 **Guardian 两阶段确认**与会话信任窗口保护。传入 `observeAfter: true`（或在胶囊下拉面板开启「动作后回图」）可在批尾经 **DisplayFrameFence** 画面稳定后直接附带结果截图返回，大模型往返回合直接砍半。
 4. **`glide_session`**：查询伴随服务健康状态、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
 
 ---
@@ -142,8 +142,9 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 ## 路线图
 
 - [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认与信任窗口、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
-- [x] **Phase 2**：Skydive 级逐像素 Alpha 视觉引擎（Figma 风格协作光标、磨砂玻璃胶囊与 Guardian 浮卡）+ Win32 原生录音与可插拔离线/云端语音转写回填
-- [ ] **Phase 3**：操作审计时间轴回放与 `dsh-market` 正式上架
+- [x] **Phase 2**：Skydive 级逐像素 Alpha 视觉引擎（极简协作光标、磨砂玻璃胶囊与 Guardian 浮卡）+ Win32 原生录音与可插拔离线/云端语音转写回填
+- [x] **Phase 3（v0.3.0 极速引擎）**：常驻 Win32 GDI 复帧极速截屏 + `DisplayFrameFence` 画面稳定与 `changed_bbox` 检测、单次 HTTP `/batch` 本地流水线 + `move [SPEED]`、`observeAfter` 单回合操作回图、语音边录边预抓屏直发
+- [ ] **Phase 4**：可选 Gemini Live 全双工实时流模式、Windows UIA 混合控件精确定位、全局双击 `Esc` 急停与通用 MCP Server 入口
 
 ## 开源协议
 
