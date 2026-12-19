@@ -8,6 +8,9 @@ from threading import Event, RLock
 from .capture import desktop_bounds, enable_dpi_awareness, integer
 
 
+GLIDE_EXTRA_INFO = 0x474C4944
+
+
 class MOUSEINPUT(ctypes.Structure):
     _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
                 ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
@@ -140,7 +143,7 @@ class InputController:
                 raise
 
     def _mouse(self, flags, data=0, x=0, y=0):
-        self._send(INPUT(type=0, mi=MOUSEINPUT(x, y, data, flags, 0, 0)))
+        self._send(INPUT(type=0, mi=MOUSEINPUT(x, y, data, flags, 0, GLIDE_EXTRA_INFO)))
 
     def _send_transition(self, kind, value, down):
         if kind == "button":
@@ -154,7 +157,7 @@ class InputController:
                 vk, scan = value, 0
                 if value in EXTENDED:
                     flags |= 0x0001
-            self._send(INPUT(type=1, ki=KEYBDINPUT(vk, scan, flags, 0, 0)))
+            self._send(INPUT(type=1, ki=KEYBDINPUT(vk, scan, flags, 0, GLIDE_EXTRA_INFO)))
 
     @staticmethod
     def _button(button):
