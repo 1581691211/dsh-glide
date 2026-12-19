@@ -32,12 +32,13 @@ class PhysicalInputMonitor:
     """
 
     def __init__(self, on_takeover, on_stop, *, double_esc_ms=450,
-                 grace_ms=250, displacement_px=48, clock=monotonic):
+                 grace_ms=250, displacement_px=48, takeover_enabled=True, clock=monotonic):
         self.on_takeover = on_takeover
         self.on_stop = on_stop
         self.double_esc_ms = double_esc_ms
         self.grace_ms = grace_ms
         self.displacement_px = displacement_px
+        self.takeover_enabled = bool(takeover_enabled)
         self._clock = clock
         self._lock = Lock()
         self._started = None
@@ -82,7 +83,7 @@ class PhysicalInputMonitor:
                     reason = "double_esc"
                 else:
                     self._last_esc = now
-            if reason is None and down and self._started is not None:
+            if reason is None and self.takeover_enabled and down and self._started is not None:
                 self._started = None
                 reason = "physical_takeover"
         if notify:
@@ -107,7 +108,7 @@ class PhysicalInputMonitor:
                     self._position = position
                 return None
             self._position = position
-            if self._started is not None:
+            if self.takeover_enabled and self._started is not None:
                 if message in MOUSE_BUTTON_DOWN:
                     reason = "physical_takeover"
                 elif message == WM_MOUSEMOVE:

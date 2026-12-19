@@ -1,6 +1,6 @@
 {
   "name": "dsh-glide",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Windows desktop observation, UIA grounding, transparent canvas annotations, smooth virtual cursor, cross-window batch control, and voice input plugin for DeepSeek Harness (DSH).",
   "license": "MIT",
   "author": "1581691211",
@@ -51,7 +51,9 @@
     "test:node": "node --test tests/dsl.test.mjs tests/plugin.test.mjs",
     "test:py": "python -m unittest discover -s tests -v",
     "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/dsl.js && node --check lib/companion-bridge.js",
-    "demo": "python scripts/demo_overlay.py"
+    "doctor": "python -m companion.doctor",
+    "demo": "python scripts/demo_overlay.py",
+    "demo:gif": "python scripts/record_demo_gif.py"
   },
   "dsh": {
     "bundle": {

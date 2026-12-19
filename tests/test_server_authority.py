@@ -199,6 +199,9 @@ class ServerAuthorityTests(unittest.TestCase):
         self.server.monitor.keyboard_event(VK_ESCAPE, True, now=1.2)
         self.assertEqual(self.state()["state"], "stopped")
         self.assertEqual(self.server.overlay.pill["text"], "Stopped · Double-Esc")
+        self.assertEqual(self.post("/observe", {"scale": 0.25}), (200, {"ok": False, "decision": "stopped"}))
+        self.assertEqual(self.post("/annotate", {"kind": "box", "x": 1, "y": 2, "width": 10, "height": 10}),
+                         (200, {"ok": False, "decision": "stopped"}))
 
     def test_resume_cannot_rearm_an_in_flight_stopped_command(self):
         started, release = threading.Event(), threading.Event()

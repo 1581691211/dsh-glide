@@ -117,6 +117,7 @@ class WindowTests(unittest.TestCase):
 
     def test_minimized_window_restores_and_attach_fallback_detaches(self):
         user, kernel = Mock(), Mock()
+        user.IsIconic.return_value = False
         user.SetForegroundWindow.side_effect = [False, True]
         user.GetForegroundWindow.side_effect = [99, 99, 99, WINDOW.hwnd]
         user.GetWindowThreadProcessId.side_effect = [11, 12]

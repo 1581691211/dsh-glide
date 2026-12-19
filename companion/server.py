@@ -114,7 +114,8 @@ class CompanionServer(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, host="127.0.0.1", port=0, token=None, *, headless=False,
-                 dry_run=False, enable_hooks=True, allow_test_approval=None, uia_backend=None):
+                 dry_run=False, enable_hooks=True, takeover_enabled=True,
+                 allow_test_approval=None, uia_backend=None):
         if host != "127.0.0.1":
             raise ValueError("the companion must bind to 127.0.0.1")
         if token is None:
@@ -131,7 +132,11 @@ class CompanionServer(ThreadingHTTPServer):
         self._stop_lock = threading.RLock()
         self.authority = SessionAuthority()
         self.scheduler = ActionScheduler(self.authority)
-        self.monitor = PhysicalInputMonitor(on_takeover=self.pause_actions, on_stop=self.stop_actions)
+        self.monitor = PhysicalInputMonitor(
+            on_takeover=self.pause_actions,
+            on_stop=self.stop_actions,
+            takeover_enabled=takeover_enabled,
+        )
         self.hooks = Win32InputHooks(self.monitor, enabled=enable_hooks, headless=headless)
         # Session id -> monotonic deadline the user already approved once.
         self._trust = {}
@@ -178,6 +183,8 @@ class CompanionServer(ThreadingHTTPServer):
 
     def observe(self, scope="desktop", region=None, scale=1.0, format="jpeg", quality=82,
                 max_dimension=1280, grid="auto", uia=True, element_limit=80, include_windows=False):
+        if self._stopped.is_set():
+            return {"ok": False, "decision": "stopped"}
         if type(include_windows) is not bool:
             raise ValueError("include_windows must be a boolean")
         with self._observe_lock:
@@ -201,6 +208,31 @@ class CompanionServer(ThreadingHTTPServer):
     def _latest_observation(self):
         with self._observations_lock:
             return next(reversed(self._observations.values()), None)
+
+    def _find_observed_element(self, element_id):
+        target = element_id[1:] if isinstance(element_id, str) and element_id.startswith("@") else element_id
+        with self._observations_lock:
+            for obs in reversed(self._observations.values()):
+                for elem in obs.elements:
+                    if elem.id == target:
+                        return elem
+        return None
+
+    def annotate(self, kind, x=None, y=None, width=None, height=None, text=None,
+                 color="#00c8ff", element_id=None):
+        if element_id is not None:
+            if not isinstance(element_id, str) or not element_id:
+                raise ValueError("element_id must be a nonempty string")
+            elem = self._find_observed_element(element_id)
+            if elem is None:
+                raise ValueError(f"unknown or expired element_id {element_id}")
+            ex, ey, ew, eh = elem.rect_px
+            if kind == "box":
+                x, y, width, height = ex, ey, ew, eh
+            elif kind == "text":
+                x = ex
+                y = ey - 28 if ey >= 32 else ey + eh + 6
+        self.overlay.annotate(kind=kind, x=x, y=y, width=width, height=height, text=text, color=color)
 
     def _matches_observation(self, expected):
         latest = self._latest_observation()
@@ -589,7 +621,7 @@ class CompanionServer(ThreadingHTTPServer):
                         if kind == "clear":
                             self.overlay.clear(**arguments)
                         else:
-                            self.overlay.annotate(kind=kind, **arguments)
+                            self.annotate(kind=kind, **arguments)
                 else:
                     raise ValueError("unknown batch command kind")
                 completed += 1
@@ -731,10 +763,30 @@ class CompanionHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
         self.end_headers()
         self.wfile.write(data)
+
+    def _valid_loopback_headers(self):
+        # Block browser CSRF / DNS-rebinding attempts against the loopback IPC server.
+        if self.headers.get("Origin") is not None:
+            return False, "cross-origin requests are forbidden"
+        host = self.headers.get("Host")
+        if host is not None:
+            raw = host.strip().lower()
+            if raw.startswith("["):
+                hostname, sep, port_str = raw[1:].partition("]")
+                port_str = port_str[1:] if port_str.startswith(":") else ""
+            else:
+                hostname, _, port_str = raw.partition(":")
+            if hostname not in ("127.0.0.1", "localhost", "::1"):
+                return False, "invalid Host header"
+            if port_str and port_str != str(self.server.port):
+                return False, "invalid Host port"
+        return True, None
 
     def _authorized(self):
         scheme, _, token = self.headers.get("Authorization", "").partition(" ")
@@ -756,6 +808,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
         return payload
 
     def do_GET(self):
+        valid, reason = self._valid_loopback_headers()
+        if not valid:
+            self._json(403, {"ok": False, "error": reason})
+            return
         if self.path == "/health":
             self._json(200, self.server.health())
         elif self.path == "/state":
@@ -764,6 +820,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "error": "unknown endpoint"})
 
     def do_POST(self):
+        valid, reason = self._valid_loopback_headers()
+        if not valid:
+            self._json(403, {"ok": False, "error": reason})
+            return
         if not self._authorized():
             self._json(401, {"ok": False, "error": "unauthorized"})
             return
@@ -816,8 +876,12 @@ class CompanionHandler(BaseHTTPRequestHandler):
             if not getattr(server.guardian, decision)():
                 return 409, {"ok": False, "error": "no pending confirmation"}
             return 200, {"ok": True}
+        if self.path == "/annotate":
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
+            server.annotate(**body)
+            return 200, {"ok": True}
         callbacks = {
-            "/annotate": server.overlay.annotate,
             "/annotate/clear": server.overlay.clear,
             "/cursor/move": server.overlay.move,
             "/pill": server.overlay.set_pill,

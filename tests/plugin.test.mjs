@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -64,8 +67,8 @@ test('Cordis apply is safe with missing or broken optional services', async () =
 test('mock routes authorize, enforce methods, and isolate session opt-in without spawning', async t => {
   const host = mockContext()
   t.after(() => host.dispose())
-  apply(host.ctx, { companion })
-  assert.equal(host.routes.size, 9)
+  apply(host.ctx, { prefsPath: null, companion })
+  assert.equal(host.routes.size, 10)
   assert.equal(host.tools.size, 4)
   for (const tool of host.tools.values()) {
     assert.equal(tool.parameters.type, 'object')
@@ -242,7 +245,7 @@ test('glide_observe attaches inline image block for real Agent { id } via sessio
       return [{ id: 'att-1', mediaType: images[0].mediaType }]
     },
   }
-  apply(host.ctx, { enabled: true, companion })
+  apply(host.ctx, { enabled: true, prefsPath: null, companion })
 
   const visionResult = await host.call('observe', { scale: 0.25, format: 'jpeg', quality: 60 }, 'vision-session')
   assert.equal(visionResult.ok, true)
@@ -404,7 +407,7 @@ test('default auto mode runs cross-window paste & includeWindows without confirm
       return { ok: true }
     },
   }
-  apply(host.ctx, { enabled: true, companion })
+  apply(host.ctx, { enabled: true, prefsPath: null, companion })
 
   // T5: offline companion returns structured companion_offline errorCode and logs audit.
   const offline = await host.route('voice/stop', { id: 'v', body: { autoSend: true } })
@@ -465,4 +468,70 @@ test('default auto mode runs cross-window paste & includeWindows without confirm
   assert(sessionState.recentAudit.some(e => e.event === 'voice.insert.conflict' && e.revision === 7))
   assert(sessionState.recentAudit.some(e => e.event === 'voice.prompt' && e.mode === 'steer'))
   assert(sessionState.recentAudit.some(e => e.event === 'voice.prompt.deduped'))
+})
+
+test('first-enable mode preference persists across restarts and doctor endpoint checks environment', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-glide-prefs-'))
+  const prefsPath = join(dir, 'prefs.json')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const host1 = mockContext()
+  t.after(() => host1.dispose())
+  apply(host1.ctx, { prefsPath, companion })
+
+  const before = await host1.route('state', { id: 's1', method: 'GET' })
+  assert.equal(before.status, 200)
+  assert.equal(before.needsModeChoice, true)
+  assert.equal(before.guardian, 'auto')
+
+  const chosen = await host1.route('toggle', {
+    id: 's1',
+    body: { enabled: true, guardian: 'confirm', rememberGuardian: true },
+  })
+  assert.equal(chosen.status, 200)
+  assert.equal(chosen.enabled, true)
+  assert.equal(chosen.guardian, 'confirm')
+  assert.equal(chosen.needsModeChoice, false)
+
+  const doctorRoute = await host1.route('doctor', { method: 'GET' })
+  assert.equal(doctorRoute.status, 200)
+  assert.equal(doctorRoute.ok, true)
+  assert(Array.isArray(doctorRoute.checks))
+
+  const doctorTool = await host1.call('session', { action: 'doctor' }, 's1')
+  assert.equal(doctorTool.ok, true)
+  assert(doctorTool.checks.some(c => c.id === 'pillow' && c.ok))
+
+  // Second host instance with same prefsPath remembers the user's choice.
+  const host2 = mockContext()
+  t.after(() => host2.dispose())
+  apply(host2.ctx, { prefsPath, companion })
+  const afterRestart = await host2.route('state', { id: 's2', method: 'GET' })
+  assert.equal(afterRestart.needsModeChoice, false)
+  assert.equal(afterRestart.guardian, 'confirm')
+})
+
+test('emergency stop cancels active DSH agent turn via sessionController.cancel and blocks follow-up tools', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  const cancelled = []
+  host.ctx.sessionController = {
+    async cancel(req) {
+      cancelled.push(req)
+      return { ok: true }
+    },
+  }
+  apply(host.ctx, { enabled: true, prefsPath: null, companion })
+
+  assert.equal((await host.call('control', { commands: 'move 10,20 instant' }, 'stop-s')).ok, true)
+  const stopped = await host.route('stop', { id: 'stop-s' })
+  assert.equal(stopped.stopped, true)
+  assert.deepEqual(cancelled, [{ sessionId: 'stop-s' }])
+
+  const blockedObserve = await host.call('observe', { scale: 0.25 }, 'stop-s')
+  assert.equal(blockedObserve.ok, false)
+  assert.match(blockedObserve.error, /Double-Esc|Halt immediately/i)
+  const blockedAnnotate = await host.call('annotate', { commands: 'box 1,2,30,40' }, 'stop-s')
+  assert.equal(blockedAnnotate.ok, false)
+  assert.match(blockedAnnotate.error, /Double-Esc|Halt immediately/i)
 })

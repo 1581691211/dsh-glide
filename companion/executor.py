@@ -13,6 +13,13 @@ from .layered import _bind, _checked
 GLIDE_EXTRA_INFO = 0x474C4944
 
 
+def _cursor_pos():
+    point = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+        return int(point.x), int(point.y)
+    return None
+
+
 def _clipboard_utf16(text):
     if not isinstance(text, str):
         raise ValueError("text must be a string")
@@ -261,25 +268,50 @@ class InputController:
             self._move_if_requested(x, y)
             self.guard.release("button", button)
 
+    def _click_in_place(self, button):
+        if self.guard.press("button", button):
+            self.guard.release("button", button)
+
+    def _restore_cursor(self, saved):
+        if saved is None or self.dry_run or self._stop.is_set():
+            return
+        try:
+            self.move(*saved)
+        except Exception:
+            pass
+
     def click(self, button="left", x=None, y=None):
         button = self._button(button)
         with self._lock:
-            self._move_if_requested(x, y)
-            if self.guard.press("button", button):
-                self.guard.release("button", button)
+            saved = _cursor_pos() if (not self.dry_run and (x is not None or y is not None)) else None
+            try:
+                self._move_if_requested(x, y)
+                self._click_in_place(button)
+            finally:
+                self._restore_cursor(saved)
 
     def double_click(self, button="left", x=None, y=None):
+        button = self._button(button)
         with self._lock:
-            self.click(button, x, y)
-            self.click(button)
+            saved = _cursor_pos() if (not self.dry_run and (x is not None or y is not None)) else None
+            try:
+                self._move_if_requested(x, y)
+                self._click_in_place(button)
+                self._click_in_place(button)
+            finally:
+                self._restore_cursor(saved)
 
     def scroll(self, amount, horizontal=False, x=None, y=None):
         amount = integer(amount, "amount")
         if type(horizontal) is not bool or not -(2**31) <= amount * 120 < 2**31:
             raise ValueError("invalid scroll parameters")
         with self._lock:
-            self._move_if_requested(x, y)
-            self._mouse(0x1000 if horizontal else 0x0800, amount * 120 & 0xFFFFFFFF)
+            saved = _cursor_pos() if (not self.dry_run and (x is not None or y is not None)) else None
+            try:
+                self._move_if_requested(x, y)
+                self._mouse(0x1000 if horizontal else 0x0800, amount * 120 & 0xFFFFFFFF)
+            finally:
+                self._restore_cursor(saved)
 
     def type_text(self, text):
         if not isinstance(text, str):

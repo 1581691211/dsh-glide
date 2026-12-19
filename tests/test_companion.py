@@ -403,6 +403,23 @@ class CaptureMaxDimensionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capture(max_dimension=16)
 
+    def test_coordinate_click_and_double_click_restore_user_cursor(self):
+        from companion.executor import InputController
+        ctrl = InputController(dry_run=False)
+        moves = []
+        clicks = []
+        with patch("companion.executor._cursor_pos", return_value=(123, 456)), \
+                patch.object(ctrl, "move", side_effect=lambda x, y: moves.append((x, y))), \
+                patch.object(ctrl, "_click_in_place", side_effect=lambda b: clicks.append(b)):
+            ctrl.click("left", 700, 500)
+            self.assertEqual(moves, [(700, 500), (123, 456)])
+            self.assertEqual(clicks, ["left"])
+            moves.clear()
+            clicks.clear()
+            ctrl.double_click("left", 800, 600)
+            self.assertEqual(moves, [(800, 600), (123, 456)])
+            self.assertEqual(clicks, ["left", "left"])
+
 
 if __name__ == "__main__":
     unittest.main()

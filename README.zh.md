@@ -4,7 +4,14 @@
 
 [English README](./README.md)
 
+![DSH-Glide 跨窗口透明标注与虚拟光标实机演示](./docs/assets/demo.gif)
+
+<details>
+<summary>逐像素 Alpha 视觉引擎静态预览（虚拟光标、悬浮胶囊与 Guardian 浮卡）</summary>
+
 ![DSH-Glide 逐像素 Alpha 视觉引擎预览](./docs/assets/visual-preview.png)
+
+</details>
 
 ---
 
@@ -53,7 +60,7 @@ flowchart LR
 在 DSH 输入框左侧点击 **Glide 桌面** 胶囊开启本会话权限后，模型即可调用 4 个精简工具：
 
 1. **`glide_observe`**：DPI 感知全屏/前台窗口截屏（默认 `jpeg` 质量 `82`、最长边 `1280`）+ 零依赖 **Windows UIA COM MTA 语义扫描**（默认 `uia: true`）。当 Chromium/Electron 窗口暴露的 UIA 控件 `<= 6` 个时自动叠加 100px 标尺网格（`grid: "auto"`），并支持 `includeWindows: true` 返回当前可见桌面窗口列表。输出 `observation_id`、`window` 身份、`frame`（`scale_x`/`scale_y`）及交互元素清单（`@obsN:eM`，自动屏蔽密码明文）。
-2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字（`text X,Y` 使用**左上角 `nw` 锚点**，字高约 24px；若想贴在矩形框正上方请用 `框顶 Y - 28`）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
+2. **`glide_annotate`**：在透明点击穿透覆层上画像素级精准高亮框与标注文字。原生支持 UIA 语义元素引用（`box @obsN:eM #22d3ee`、`text @obsN:eM #22d3ee: 标签` —— 自动按精确 `rect_px` 严丝合缝贴齐，并在框上方/下方自动避让防截断），同时兼容物理像素坐标（`text X,Y` 左上角 `nw` 锚点）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
 3. **`glide_control`**：单写者本地 `POST /batch` 流水线（带 `command_id` 幂等与 `generation` 防漂移）。支持跨窗口 `activate`、UTF-16 剪贴板原子直贴 `paste`、UIA 语义指令（`invoke @obsN:eM`、`focus`、`set_value field="..." value="..."`，无 pattern 时自动安全回退坐标点击）及坐标 DSL。默认采用免打扰 `guardian: "auto"` 模式（带 120ms 虚拟光标滑行与青色点击涟漪，随时可通过晃动实体鼠标或双击 `Esc` 立即接管）；也可随时切换为 `guardian: "confirm"` 两阶段本地确认。传入 `observeAfter: true` 可同回合带回稳定结果截图。
 4. **`glide_session`**：查询伴随服务健康状态与最近审计时间线、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
 
@@ -77,27 +84,40 @@ clear
 
 ---
 
-## 安全与接管机制
+## 安全与威胁模型
 
 - **按会话默认关闭**：需用户在 DSH 输入框胶囊中显式开启，模型才可调用桌面控制工具。
-- **默认丝滑免确认（`guardian: "auto"`），随时一键接管**：
-  - 默认整批动作零弹窗连续执行，配合 120ms 虚拟光标滑行、点击青色涟漪与顶部 `TaskPill` 实时状态指示。
-  - **物理接管与全局双击 `Esc`**：底层 Win32 钩子实时监听实体鼠标移动与全局双击 `Esc`，触发后毫秒级撤销执行权、隐藏虚拟光标并释放所有已按下按键。
-- **可选 Guardian 两阶段确认（`guardian: "confirm"`）**：
-  1. 需要逐批审核时，可在 Glide 面板随时切换为 `confirm` 模式；
-  2. 虚拟光标滑至目标旁弹出 `Confirm / Cancel` 浮卡，底层通过 `GetCurrentInputMessageSource` 仅接受真实硬件点击，拒绝脚本伪造放行；
-  3. **会话信任窗口（`guardianTrustSeconds`，默认 `300` 秒）**：确认一次后窗口内低风险动作免重复弹窗，删除/支付/提交等高风险操作仍独立确认。
-- **防卡键与全局急停（`InputGuard`）**：追踪所有按下状态，点击 TaskPill 的 **Stop** 或调用 `/stop` 时立即取消待确认检查、按逆序释放所有已按下按键/鼠标并清空标注。
-- **仅回环加密通信**：伴随进程强制仅监听 `127.0.0.1` 随机空闲端口，使用每次启动生成的 32 字节随机 Bearer Token 鉴权（恒定时间 HMAC 比对）。
+- **首次开启二选一（永久记住，后续零打扰）**：
+  - 首次点击 **Glide 桌面** 开启时，弹窗让你一次性选择默认执行模式（**丝滑免确认 `auto`** 或 **两阶段确认 `confirm`**），选择会持久化至 `~/.dsh/dsh-glide-prefs.json`（后续随时可在右侧菜单或 `cordis.patch.yml` 切换）。
+- **丝滑免确认模式（`guardian: "auto"`）**：
+  - 整批动作零弹窗连续执行，配合 120ms 虚拟光标滑行、青色点击涟漪与顶部 `TaskPill` 实时状态指示。
+  - **不抢鼠标 + 全局双击 `Esc` 联动秒停**：原生控件优先走无鼠标 Windows UIA，坐标点击后 1ms 自动归还实体鼠标，你可以自由挪动鼠标不被误中断；需要叫停时**全局双击 `Esc`**（`WH_KEYBOARD_LL`）或点击顶部 `TaskPill` **Stop** 立即毫秒级撤销伴随执行权、拦截所有后续工具调用，并**通过 DSH 官方 `sessionController.cancel` 直接取消当前 Agent 回合**，同时隐藏虚拟光标并释放所有按键（也支持传 `--takeover` 开启晃动鼠标自动暂停）。
+- **两阶段确认模式（`guardian: "confirm"`）**：
+  - 虚拟光标滑至目标旁弹出 `Confirm / Cancel` 浮卡，底层通过 `GetCurrentInputMessageSource` 仅接受真实硬件点击，拒绝脚本伪造放行；
+  - **会话信任窗口（`guardianTrustSeconds`，默认 `300` 秒）**：确认一次后窗口内低风险动作免重复弹窗，删除/支付/提交等高风险操作仍独立确认。
+- **防卡键与密码脱敏**：`InputGuard` 追踪全部按下状态并在急停时逆序释放；UIA 树扫描自动屏蔽密码框明文。
+- **抗 DNS 重绑定回环通信**：伴随进程仅监听 `127.0.0.1` 随机空闲端口，使用 32 字节随机 Bearer Token 恒定时间鉴权，**强制校验 `Host` 并拒绝任何浏览器 `Origin` 请求头**，且返回 `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`。
+- **安全软件提示**：低级钩子与 `SendInput` 属于 Windows 标准桌面自动化 API；全部 Python / JS 源码均为可读无混淆 MIT 开源代码。
 
 ---
 
 ## 快速上手
 
-### 1. 立即体验桌面透明覆层 Demo（安全 Dry-Run，不产生真实点击）
+### 1. 运行环境自检（Doctor）与体验覆层 Demo
+
+一键检查 Python（自动识别 Windows Store 占位程序）、`Pillow`、`tkinter`、DPI 感知与 UIA 状态（也可在 DSH 右侧菜单点击 **「环境自检」** 或调用 `glide_session({ action: "doctor" })`）：
+
+```powershell
+npm run doctor
+# 或：python -m companion.doctor
+```
+
+立即在桌面体验安全 Dry-Run 覆层 Demo（不产生真实点击），或一键录制 README 演示动图：
 
 ```powershell
 python scripts/demo_overlay.py
+# 录制轻量 GIF 演示（默认安全展示模式；加 --mode live --duration 15 可录制你的真实操作）：
+python scripts/record_demo_gif.py
 ```
 
 ### 2. 安装到 DeepSeek Harness
@@ -127,9 +147,11 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
-## 语音输入（离线 & 云端双引擎）
+## 语音输入（实验性 · 离线 & 云端双引擎）
 
-点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可直接语音说话：
+> **实验性功能（Experimental）**：Windows `winmm.dll` 录音、DSH 输入框回填、`steer` 插话与 1.5s 防重已完成代码实现与单元测试；端到端本地 Whisper 模型转写需首次下载模型（或配置 OpenAI 兼容 STT 接口），当前标注为 **实验性**。
+
+点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可体验语音输入：
 - **零额外依赖原生录音**：基于 Windows `winmm.dll` 的 16 kHz 单声道录音，实时音量电平驱动顶部玻璃 `TaskPill` 4 柱声纹跃动。
 - **可插拔转写引擎**：
   - **本地离线**：自动调用 `faster-whisper`（可通过环境变量 `GLIDE_WHISPER_MODEL` 指定模型名或本地目录，国内可配 `HF_ENDPOINT` 镜像）。

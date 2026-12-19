@@ -294,6 +294,21 @@ class PhysicalMonitorTests(unittest.TestCase):
         self.monitor.keyboard_event(0x42, True, now=2)
         self.assertEqual(self.takeover.call_count, 2)
 
+    def test_takeover_disabled_ignores_mouse_and_keys_but_keeps_double_esc(self):
+        takeover, stop = Mock(), Mock()
+        mon = PhysicalInputMonitor(takeover, stop, takeover_enabled=False)
+        mon.start_execution((0, 0), now=0)
+        mon.mouse_event(WM_MOUSEMOVE, 400, 400, now=0.5)
+        mon.mouse_event(0x0201, 400, 400, now=0.6)
+        mon.keyboard_event(0x41, True, now=0.7)
+        takeover.assert_not_called()
+        stop.assert_not_called()
+        mon.keyboard_event(VK_ESCAPE, True, now=1.0)
+        mon.keyboard_event(VK_ESCAPE, False, now=1.05)
+        mon.keyboard_event(VK_ESCAPE, True, now=1.2)
+        stop.assert_called_once_with("double_esc")
+        takeover.assert_not_called()
+
 
 class HookLifecycleTests(unittest.TestCase):
     def test_disabled_and_headless_do_not_load_win32(self):

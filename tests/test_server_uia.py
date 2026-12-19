@@ -215,6 +215,26 @@ class ServerUIATests(unittest.TestCase):
             self.server.uia.close()
             self.assertEqual(self.post("/element_action", action)[1]["error"], "uia_unavailable")
 
+    def test_semantic_annotate_resolves_exact_rect_and_places_label_cleanly(self):
+        status, obs = self.post("/observe", {"scale": 0.5, "uia": True})
+        self.assertEqual(status, 200)
+        elem = obs["elements"][0]
+        ex, ey, ew, eh = elem["rect_px"]
+
+        status, res = self.post("/annotate", {"kind": "box", "element_id": elem["id"], "color": "#22d3ee"})
+        self.assertEqual((status, res), (200, {"ok": True}))
+        status, res = self.post("/annotate", {"kind": "text", "element_id": elem["id"], "text": "Target", "color": "#22d3ee"})
+        self.assertEqual((status, res), (200, {"ok": True}))
+
+        self.assertEqual(len(self.server.overlay.annotations), 2)
+        box_ann, text_ann = self.server.overlay.annotations
+        self.assertEqual((box_ann["x"], box_ann["y"], box_ann["width"], box_ann["height"]), (ex, ey, ew, eh))
+        expected_ty = ey - 28 if ey >= 32 else ey + eh + 6
+        self.assertEqual((text_ann["x"], text_ann["y"]), (ex, expected_ty))
+
+        bad_status, _ = self.post("/annotate", {"kind": "box", "element_id": "obs999:e99"})
+        self.assertEqual(bad_status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

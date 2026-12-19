@@ -91,3 +91,10 @@ test('strict grammar rejects malformed commands with a segment number', () => {
   assert.throws(() => parseDSL(' ;\n '), /no commands/)
   assert.throws(() => parseDSL(null), /must be a string/)
 })
+
+test('semantic box and text annotation commands target UIA element refs', () => {
+  assert.deepEqual(parseDSL('box @obs3:e05 #22d3ee; text @obs3:e05 #22d3ee: 记事本编辑区'), [
+    { kind: 'annotate', arguments: { kind: 'box', element_id: 'obs3:e05', color: '#22d3ee' } },
+    { kind: 'annotate', arguments: { kind: 'text', element_id: 'obs3:e05', color: '#22d3ee', text: '记事本编辑区' } },
+  ])
+})

@@ -189,24 +189,41 @@ def _bring_to_foreground(window, minimized):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     hwnd = window.hwnd
     foreground = _bind(user, "GetForegroundWindow", wintypes.HWND)
+    is_iconic = _bind(user, "IsIconic", wintypes.BOOL, wintypes.HWND)
     restore = _bind(user, "ShowWindow", wintypes.BOOL, wintypes.HWND, ctypes.c_int)
+    bring_top = _bind(user, "BringWindowToTop", wintypes.BOOL, wintypes.HWND)
+    set_pos = _bind(user, "SetWindowPos", wintypes.BOOL, wintypes.HWND, wintypes.HWND,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
     activate = _bind(user, "SetForegroundWindow", wintypes.BOOL, wintypes.HWND)
     thread_id = _bind(user, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND,
                       ctypes.POINTER(wintypes.DWORD))
     current_thread = _bind(kernel, "GetCurrentThreadId", wintypes.DWORD)
     attach = _bind(user, "AttachThreadInput", wintypes.BOOL, wintypes.DWORD,
                    wintypes.DWORD, wintypes.BOOL)
+    hwnd_topmost = ctypes.c_void_p(-1)
+    hwnd_notopmost = ctypes.c_void_p(-2)
+    swp_show_only = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
 
-    def wait_for_foreground():
-        for _ in range(10):
-            if foreground() == hwnd:
+    def wait_for_foreground(attempts=12):
+        for _ in range(attempts):
+            if foreground() == hwnd and not is_iconic(hwnd):
                 return True
             time.sleep(.02)
-        return foreground() == hwnd
+        return foreground() == hwnd and not is_iconic(hwnd)
 
-    if minimized:
+    def wait_restored():
+        for _ in range(15):
+            if not is_iconic(hwnd):
+                break
+            time.sleep(.02)
+
+    was_minimized = bool(minimized or is_iconic(hwnd))
+    if was_minimized:
         restore(hwnd, 9)  # SW_RESTORE
-    if foreground() == hwnd or (activate(hwnd) and wait_for_foreground()):
+        wait_restored()
+    if foreground() == hwnd or (activate(hwnd) and wait_for_foreground(8)):
+        if was_minimized:
+            time.sleep(.06)
         return
 
     caller = current_thread()
@@ -216,13 +233,22 @@ def _bring_to_foreground(window, minimized):
         for other in other_threads:
             if other and other != caller and attach(caller, other, True):
                 attached.append(other)
+        if is_iconic(hwnd):
+            restore(hwnd, 9)  # SW_RESTORE
+            wait_restored()
         if foreground() != hwnd:
+            # Brief topmost toggle lifts the window reliably above background Electron/Chromium hosts.
+            set_pos(hwnd, hwnd_topmost, 0, 0, 0, 0, swp_show_only)
+            set_pos(hwnd, hwnd_notopmost, 0, 0, 0, 0, swp_show_only)
+            bring_top(hwnd)
             activate(hwnd)
     finally:
         for other in reversed(attached):
             attach(caller, other, False)
-    if not wait_for_foreground():
+    if not wait_for_foreground(15):
         raise OSError("could not activate window")
+    if was_minimized:
+        time.sleep(.06)
 
 
 def activate_window(title=None, process=None, hwnd=None):

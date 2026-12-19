@@ -4,7 +4,14 @@
 
 [中文文档](./README.zh.md)
 
+![DSH-Glide Live Cross-Window Demo](./docs/assets/demo.gif)
+
+<details>
+<summary>Visual Engine Preview (Per-Pixel Alpha Cursor, TaskPill & Guardian Card)</summary>
+
 ![DSH-Glide Per-Pixel Alpha Visual Engine](./docs/assets/visual-preview.png)
+
+</details>
 
 ---
 
@@ -53,7 +60,7 @@ flowchart LR
 Once enabled for the current session via the **Glide** pill in the DSH composer:
 
 1. **`glide_observe`** — DPI-aware desktop or active-window capture (`jpeg` quality `82`, `maxDimension: 1280`) paired with a zero-dependency **Windows UIA COM MTA worker** (`uia: true` by default). Automatically overlays a subtle 100px coordinate ruler (`grid: "auto"`) when a Chromium/Electron window exposes `<= 6` UIA controls, and optionally lists visible desktop windows (`includeWindows: true`). Returns `observation_id`, `window` identity, `frame` (`scale_x`/`scale_y`), interactive `elements` (`@obsN:eM`, password fields redacted), and structured `noticeReason` fallback for text-only models.
-2. **`glide_annotate`** — Draw non-blocking highlight boxes, text callouts (`text X,Y` uses **top-left / `nw` anchor**, ~24px tall — place labels above a box with `Y - 28`), glide the virtual cursor, or clear the transparent overlay without emitting any real mouse/keyboard input.
+2. **`glide_annotate`** — Draw pixel-accurate highlight boxes and callouts on the transparent click-through canvas. Supports semantic UIA element targeting (`box @obsN:eM #22d3ee`, `text @obsN:eM #22d3ee: Label` — snaps directly to exact `rect_px` and auto-places labels without top-edge clipping) as well as explicit physical coordinates (`text X,Y` top-left / `nw` anchor), cursor glide, and `clear`, without emitting any real mouse/keyboard input.
 3. **`glide_control`** — Single-writer local `POST /batch` pipeline with idempotent `command_id` & `generation` safety. Supports cross-window `activate`, atomic UTF-16 clipboard `paste`, semantic UIA commands (`invoke @obsN:eM`, `focus`, `set_value field="..." value="..."`, with automatic `fallback_click` when a control lacks a UIA pattern), and coordinate DSL (`move X,Y [instant|fast|normal|slow]`, `click`, `scroll`, `type`, `hotkey`, `selection`). Runs confirmation-free by default (`guardian: "auto"`) with visible virtual-cursor glide + click ripple, while staying interruptible at any moment via physical mouse movement or Double-Esc; opt in to `guardian: "confirm"` for two-phase local approval. Pass `observeAfter: true` to attach a settled screenshot via **DisplayFrameFence** in the same turn.
 4. **`glide_session`** — Inspect companion status & recent audit timeline, update the floating `TaskPill` banner, trigger emergency `stop`, or `resume` after a stop.
 
@@ -77,29 +84,40 @@ clear
 
 ---
 
-## Security & Safety Model
+## Security & Threat Model
 
 - **Session-gated by default**: Desktop control starts `off` until explicitly enabled from the DSH composer pill.
-- **Smooth by default (`guardian: "auto"`), always interruptible**:
-  - Batches execute confirmation-free by default with a visible virtual-cursor glide (120ms `fast` default), click ripple, and topmost `TaskPill` indicator.
-  - **Physical takeover & global Double-Esc**: Moving your physical mouse or double-tapping `Esc` via low-level Win32 hooks immediately revokes authority, cancels pending input, hides the virtual cursor, and releases all held keys.
-- **Opt-in Guardian two-phase confirmation (`guardian: "confirm"`)**:
-  1. Switch to `confirm` mode from the Glide composer popover or plugin config whenever you want explicit approval gates.
-  2. The virtual cursor glides to the target and opens a local-hardware-verified `Confirm / Cancel` card (`GetCurrentInputMessageSource` rejects synthetic approvals).
-  3. **Session trust window (`guardianTrustSeconds`, default `300s`)**: One approval covers subsequent low-risk steps in the same session, while destructive/high-risk actions (e.g. Delete/Submit/Pay hotkeys or UIA targets) still prompt independently.
-- **Stuck-input protection (`InputGuard`)**: Every `down` transition is tracked; emergency `/stop` or TaskPill **Stop** cancels pending checks, releases every held button/key in reverse order, and clears annotations.
-- **Loopback-only IPC**: The companion binds strictly to `127.0.0.1` on an ephemeral port with a per-launch 32-byte random Bearer token compared via constant-time HMAC digest.
+- **First-run execution mode chooser (remembered across sessions)**:
+  - The first time you click the **Glide** pill to turn it on, DSH-Glide asks you once to pick your preferred default mode (`Smooth Auto` vs `Two-Phase Confirm`), remembers it in `~/.dsh/dsh-glide-prefs.json`, and never interrupts again (you can switch anytime from the menu or override via `cordis.patch.yml`).
+- **Smooth Auto (`guardian: "auto"`)**:
+  - Batches execute confirmation-free with a visible virtual-cursor glide (120ms `fast` default), cyan click ripple, and topmost `TaskPill` indicator.
+  - **Non-intrusive control & global Double-Esc stop**: Native controls use mouse-free Windows UIA; coordinate clicks automatically restore your hardware pointer in ~1ms so your mouse stays free. Double-tapping `Esc` (via `WH_KEYBOARD_LL`) or clicking TaskPill **Stop** immediately revokes companion authority, blocks all subsequent tool calls, **cancels the active DSH agent turn via `sessionController.cancel`**, hides the virtual cursor, and releases all held keys (optional `--takeover` flag enables pause-on-mouse-move if desired).
+- **Two-Phase Confirm (`guardian: "confirm"`)**:
+  - The virtual cursor glides to the target and opens a local-hardware-verified `Confirm / Cancel` card (`GetCurrentInputMessageSource` rejects synthetic/scripted approvals).
+  - **Session trust window (`guardianTrustSeconds`, default `300s`)**: One approval covers subsequent low-risk steps in the same session, while destructive/high-risk actions (e.g. Delete/Submit/Pay hotkeys or UIA targets) still prompt independently.
+- **Stuck-input protection (`InputGuard`) & Password Redaction**: Every `down` transition is tracked and released in reverse order on `/stop` or TaskPill **Stop**; UIA password fields are redacted before returning to the model.
+- **Hardened loopback IPC**: The companion binds strictly to `127.0.0.1` on an ephemeral port, authenticates every POST with a per-launch 32-byte random Bearer token (constant-time HMAC), **rejects any browser `Origin` header and foreign `Host` header (anti-DNS-rebinding)**, and sets `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`.
+- **Anti-virus note**: Low-level Win32 hooks and `SendInput` are standard Windows desktop-automation APIs; source code is 100% readable, unobfuscated Python & JS under MIT.
 
 ---
 
 ## Quick Start
 
-### 1. Try the Live Desktop Overlay Demo (Safe Dry-Run)
+### 1. Run Environment Doctor & Try the Live Overlay Demo
 
-No DSH restart required — see the transparent canvas, virtual cursor, TaskPill, and Guardian bar on your Windows desktop right now (dry-run mode emits zero real clicks):
+Verify Python, `Pillow`, `tkinter`, DPI awareness, and UIA in one command (also available inside DSH via the **Doctor** button in the Glide menu or `glide_session({ action: "doctor" })`):
+
+```powershell
+npm run doctor
+# or: python -m companion.doctor
+```
+
+See the transparent canvas, virtual cursor, TaskPill, and Guardian bar on your Windows desktop right now (safe dry-run mode emits zero real clicks):
 
 ```powershell
 python scripts/demo_overlay.py
+# Record a lightweight README/demo GIF (showcase or --mode live):
+python scripts/record_demo_gif.py
 ```
 
 ### 2. Install into DeepSeek Harness
@@ -129,9 +147,11 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
-## Voice Input (Offline & Cloud STT)
+## Voice Input (Experimental — Offline & Cloud STT)
 
-Click the **microphone** button next to the **Glide** pill in the DSH composer to speak directly into your conversation:
+> **Experimental**: Windows `winmm.dll` capture, DSH composer injection, `steer` mode, and 1.5s deduplication are implemented and unit-tested; end-to-end live transcription with local Whisper models requires downloading a model on first run (or configuring an OpenAI-compatible STT endpoint) and is marked **Experimental**.
+
+Click the **microphone** button next to the **Glide** pill in the DSH composer to try voice input:
 - **Zero-dependency Windows capture**: Pure Win32 `winmm.dll` 16 kHz mono PCM recording with live RMS audio level driving the 4-bar frosted `TaskPill` waveform.
 - **Pluggable transcription**:
   - **Offline local**: Uses `faster-whisper` automatically (set `GLIDE_WHISPER_MODEL=small` or a local model directory; optionally set `HF_ENDPOINT` for mirror acceleration).
