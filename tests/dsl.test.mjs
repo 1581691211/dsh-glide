@@ -3,6 +3,7 @@ import test from 'node:test'
 import { parseDSL } from '../lib/dsl.js'
 
 const action = (method, args) => ({ kind: 'action', method, arguments: args })
+const elementAction = (method, args) => ({ kind: 'element_action', method, arguments: args })
 
 test('desktop actions parse into companion arguments', () => {
   assert.deepEqual(parseDSL('move -10, 20; click; click right -5,+7\r\ndouble_click 0,1\n' +
@@ -31,6 +32,22 @@ test('desktop actions parse into companion arguments', () => {
   ])
 })
 
+test('semantic UIA element commands parse element refs, selectors, and quoted semicolons', () => {
+  assert.deepEqual(parseDSL(
+    'invoke @obs288:e07; focus @obs288:e02\n' +
+    'set_value @obs288:e02 value="a;b \\"quoted\\""; ' +
+    'set_value field="File name" value="report.xlsx"; ' +
+    'invoke role=button name="保存 (Save)"; focus role=edit automation_id=SearchBox',
+  ), [
+    elementAction('invoke', { element_id: 'obs288:e07' }),
+    elementAction('focus', { element_id: 'obs288:e02' }),
+    elementAction('set_value', { element_id: 'obs288:e02', value: 'a;b "quoted"' }),
+    elementAction('set_value', { selector: { name: 'File name' }, value: 'report.xlsx' }),
+    elementAction('invoke', { selector: { role: 'button', name: '保存 (Save)' } }),
+    elementAction('focus', { selector: { role: 'edit', automation_id: 'SearchBox' } }),
+  ])
+})
+
 test('annotation, clear, and wait commands', () => {
   assert.deepEqual(parseDSL('\n box -100,0,40,20 #aB01Ff; text 1,2: label: 中文\nclear; wait 0; wait 10;'), [
     { kind: 'annotate', arguments: { kind: 'box', x: -100, y: 0, width: 40, height: 20, color: '#aB01Ff' } },
@@ -50,6 +67,9 @@ test('strict grammar rejects malformed commands with a segment number', () => {
     'scroll 19000000', 'type', 'hotkey Ctrl++A', 'hotkey Ctrl+F25', 'hotkey xpto', 'selection delete',
     'box 1,2,0,3', 'box 1,2,3,-1', 'box 1,2,3,4 red', 'text 1,2: ', 'text 1,2 label',
     'text 1,2 #xyzxyz: label', 'clear extra', 'wait -1', 'wait 1.2', 'wait 2147483648', 'launch app',
+    'invoke', 'invoke @bad:id', 'invoke @obs1:e1 extra=1', 'invoke role=spaceship name="Go"',
+    'focus name=""', 'set_value @obs1:e1', 'set_value field="File" name="Dup" value="x"',
+    'set_value field="File" value="unterminated',
   ]) {
     assert.throws(() => parseDSL(`wait 0;${invalid}`), /DSL command 2:/, invalid)
   }
