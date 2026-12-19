@@ -358,7 +358,7 @@ class VoiceEngine:
             f"\r\n--{boundary}--\r\n".encode(),
         ])
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-        if key := os.environ.get("GLIDE_STT_API_KEY"):
+        if key := (os.environ.get("GLIDE_STT_API_KEY") or os.environ.get("GLIDE_STT_KEY")):
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(self._url, data=b"".join(body), headers=headers, method="POST")
         try:

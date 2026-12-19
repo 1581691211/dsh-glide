@@ -194,6 +194,7 @@ def _bring_to_foreground(window, minimized):
     bring_top = _bind(user, "BringWindowToTop", wintypes.BOOL, wintypes.HWND)
     set_pos = _bind(user, "SetWindowPos", wintypes.BOOL, wintypes.HWND, wintypes.HWND,
                     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+    get_long = _bind(user, "GetWindowLongW", ctypes.c_long, wintypes.HWND, ctypes.c_int)
     activate = _bind(user, "SetForegroundWindow", wintypes.BOOL, wintypes.HWND)
     thread_id = _bind(user, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND,
                       ctypes.POINTER(wintypes.DWORD))
@@ -237,9 +238,13 @@ def _bring_to_foreground(window, minimized):
             restore(hwnd, 9)  # SW_RESTORE
             wait_restored()
         if foreground() != hwnd:
-            # Brief topmost toggle lifts the window reliably above background Electron/Chromium hosts.
+            # Brief topmost toggle lifts the window reliably above background Electron/Chromium hosts
+            # without stripping WS_EX_TOPMOST from windows that were already topmost.
+            ex_style = get_long(hwnd, -20)
+            was_topmost = isinstance(ex_style, int) and bool(ex_style & 0x00000008)
             set_pos(hwnd, hwnd_topmost, 0, 0, 0, 0, swp_show_only)
-            set_pos(hwnd, hwnd_notopmost, 0, 0, 0, 0, swp_show_only)
+            if not was_topmost:
+                set_pos(hwnd, hwnd_notopmost, 0, 0, 0, 0, swp_show_only)
             bring_top(hwnd)
             activate(hwnd)
     finally:

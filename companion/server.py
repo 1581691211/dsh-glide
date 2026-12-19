@@ -12,7 +12,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
-from .capture import capture, integer, number, wait_for_frame
+from .capture import _capture_settings, capture, integer, number, wait_for_frame
 from .executor import InputController, InputStopped
 from .hooks import PhysicalInputMonitor, Win32InputHooks
 from .observation import (FrameStore, ObservationService, _window_selector, activate_window,
@@ -28,6 +28,13 @@ ACTION_METHODS = frozenset({
     "move", "down", "up", "click", "double_click", "scroll", "type_text",
     "hotkey", "selection", "paste_text",
 })
+WINDOW_BOUND_METHODS = frozenset({
+    "type_text", "paste_text", "hotkey", "selection",
+    "click", "double_click", "down", "up",
+})
+MAX_BODY_BYTES = 64 * 1024
+MAX_BATCH_COMMANDS = 64
+MAX_BATCH_WAIT_MS = 120_000
 
 
 class CommandReceiptError(RuntimeError):
@@ -195,11 +202,12 @@ class CompanionServer(ThreadingHTTPServer):
                 element_limit=element_limit)
             # Publish in capture order, and discard results revoked during capture.
             with self.authority._condition:
-                if generation == self.authority.generation:
-                    with self._observations_lock:
-                        self._observations[observation.observation_id] = observation
-                        if len(self._observations) > 8:
-                            self._observations.popitem(last=False)
+                if self._stopped.is_set() or generation != self.authority.generation:
+                    return {"ok": False, "decision": "stopped"}
+                with self._observations_lock:
+                    self._observations[observation.observation_id] = observation
+                    if len(self._observations) > 8:
+                        self._observations.popitem(last=False)
         result = observation.to_dict()
         if include_windows:
             result["windows"] = list_windows()
@@ -249,8 +257,11 @@ class CompanionServer(ThreadingHTTPServer):
                 generation = self.scheduler.in_flight.generation
                 with self._trust_lock:
                     if generation != self._trust_generation:
+                        handoff = self._trust_generation is not None
                         self._trust.clear()
                         self._trust_generation = generation
+                        if handoff:
+                            self.controller.release_all()
                 self.monitor.start_execution()
             try:
                 result = callback(cancel)
@@ -304,7 +315,7 @@ class CompanionServer(ThreadingHTTPServer):
             command_id, expected_generation, {"ok": False, "decision": "stopped"})
 
     def _action(self, method, arguments=None, guardian="confirm", timeout=30,
-                trust_seconds=0, session="", speed=None, *, cancel):
+                trust_seconds=0, session="", speed=None, *, cancel, bound_window=None):
         if not isinstance(method, str) or method not in ACTION_METHODS:
             raise ValueError("unknown action method")
         if arguments is None:
@@ -335,7 +346,11 @@ class CompanionServer(ThreadingHTTPServer):
                 return {"ok": False, "decision": "stopped"}
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
-            self._highlight_active_window()
+            if not self.dry_run and bound_window is not None and method in WINDOW_BOUND_METHODS:
+                current_fg = get_foreground_window()
+                if current_fg is None or current_fg.key != bound_window.key:
+                    return _element_error("stale_target")
+            self._highlight_active_window(bound_window)
             self.controller.execute(action, arguments)
             if method in ("click", "double_click", "mouse_down"):
                 self.overlay.pulse_cursor()
@@ -557,7 +572,7 @@ class CompanionServer(ThreadingHTTPServer):
             "activate", arguments, cancel=cancel), command_id, expected_generation,
             {"ok": False, "decision": "stopped"})
 
-    def _window_action(self, method, arguments=None, *, cancel):
+    def _window_action(self, method, arguments=None, *, cancel, on_activated=None):
         if method != "activate":
             raise ValueError("unknown window action method")
         if not isinstance(arguments, dict):
@@ -569,21 +584,50 @@ class CompanionServer(ThreadingHTTPServer):
             self.controller.events.append(("activate_window", dict(arguments)))
             window = None
         else:
-            window = activate_window(**arguments).to_dict()
-            self._highlight_active_window(window)
+            identity = activate_window(**arguments)
+            window = identity.to_dict()
+            self._highlight_active_window(identity)
             self.overlay.reveal_cursor()
+            if on_activated is not None:
+                on_activated(identity)
+        with self._observations_lock:
+            self._observations.clear()
         return {"ok": True, "window": window}
 
     def batch(self, commands, guardian="confirm", timeout=30, trust_seconds=0,
               session=None, cursor_speed="fast", observe_after=False,
-              command_id=None, expected_generation=None, expected_observation=None):
+              command_id=None, expected_generation=None, expected_observation=None,
+              deadline_ms=None):
         """Execute ordered local commands with the same Guardian policy as /action."""
         if not isinstance(commands, list):
             raise ValueError("commands must be a list")
+        if len(commands) > MAX_BATCH_COMMANDS:
+            raise ValueError(f"batch cannot exceed {MAX_BATCH_COMMANDS} commands")
         _validate_action_policy(guardian, timeout, trust_seconds, session)
         cursor_duration(cursor_speed)
+        deadline = None
+        if deadline_ms is not None:
+            number(deadline_ms, "deadline_ms", 1, 300_000)
+            deadline = time.monotonic() + (deadline_ms / 1000.0)
+
+        # Upfront validation of every command & total wait before any side effects run.
+        total_wait_ms = 0
+        for command in commands:
+            if not isinstance(command, dict):
+                raise ValueError("each command must be an object")
+            kind = command.get("kind")
+            if kind not in ("action", "element_action", "window_action", "wait", "box", "text", "clear"):
+                raise ValueError("unknown batch command kind")
+            if kind == "wait":
+                ms = integer(command.get("ms"), "ms")
+                number(ms, "ms", 0, MAX_BATCH_WAIT_MS)
+                total_wait_ms += ms
+                if total_wait_ms > MAX_BATCH_WAIT_MS:
+                    raise ValueError(f"total batch wait exceeds {MAX_BATCH_WAIT_MS}ms")
+
         include_uia = False
         obs_scope = "active_window"
+        obs_grid = "auto"
         if type(observe_after) is bool:
             observation_options = {} if observe_after else None
         elif isinstance(observe_after, dict):
@@ -596,37 +640,67 @@ class CompanionServer(ThreadingHTTPServer):
                 obs_scope = observation_options.pop("scope")
                 if obs_scope not in ("desktop", "active_window"):
                     raise ValueError("observe_after.scope must be desktop or active_window")
+            if "grid" in observation_options:
+                obs_grid = observation_options["grid"]
+                if obs_grid == "auto":
+                    observation_options["grid"] = False
+                elif type(obs_grid) is not bool and (type(obs_grid) is not int or obs_grid <= 0):
+                    raise ValueError("observe_after.grid must be a boolean, positive integer, or 'auto'")
         else:
             raise ValueError("observe_after must be a boolean or an object")
         if observation_options is not None:
             inspect.signature(wait_for_frame).bind(_stop_event=self._stopped, **observation_options)
+            _capture_settings(
+                region=observation_options.get("region"),
+                scale=observation_options.get("scale", 1.0),
+                grid=observation_options.get("grid", False),
+                format=observation_options.get("format", "jpeg"),
+                quality=observation_options.get("quality", 82),
+                max_dimension=observation_options.get("max_dimension", 1280),
+            )
 
         return self._schedule(session or "", lambda cancel: self._batch(
             commands, guardian, timeout, trust_seconds, session or "", cursor_speed,
             observation_options, cancel, expected_observation,
-            include_uia=include_uia, obs_scope=obs_scope), command_id, expected_generation,
+            include_uia=include_uia, obs_scope=obs_scope, obs_grid=obs_grid,
+            deadline=deadline), command_id, expected_generation,
             {"ok": False, "decision": "stopped", "completed": 0, "total": len(commands)})
 
     def _batch(self, commands, guardian, timeout, trust_seconds, session, cursor_speed,
                observation_options, cancel, expected_observation, *,
-               include_uia=False, obs_scope="active_window"):
+               include_uia=False, obs_scope="active_window", obs_grid="auto", deadline=None):
         completed = 0
         total = len(commands)
         success = False
         steps = []
+        bound_window = None
+        if not self.dry_run:
+            fg = get_foreground_window()
+            if fg is not None and fg.pid != os.getpid():
+                bound_window = fg
+
+        def timed_out():
+            return deadline is not None and time.monotonic() >= deadline
+
         try:
             if not self._matches_observation(expected_observation):
                 return {**_element_error("stale_target"), "completed": completed, "total": total}
             for command in commands:
                 if cancel.is_set() or self._stopped.is_set():
                     raise InputStopped("input stopped")
+                if timed_out():
+                    return {"ok": False, "decision": "timeout", "completed": completed, "total": total,
+                            **({"steps": steps} if steps else {})}
                 if not isinstance(command, dict):
                     raise ValueError("each command must be an object")
                 kind = command.get("kind")
                 arguments = {key: value for key, value in command.items() if key != "kind"}
                 if kind in ("action", "element_action", "window_action"):
                     if kind == "window_action":
-                        result = self._window_action(cancel=cancel, **arguments)
+                        activated = []
+                        result = self._window_action(cancel=cancel, on_activated=activated.append, **arguments)
+                        if result.get("ok") and activated:
+                            bound_window = activated[0]
                     elif kind == "element_action":
                         arguments.setdefault("speed", cursor_speed)
                         result = self._element_action(guardian=guardian, timeout=timeout,
@@ -638,14 +712,23 @@ class CompanionServer(ThreadingHTTPServer):
                         arguments.setdefault("speed", cursor_speed)
                         result = self._action(guardian=guardian, timeout=timeout,
                                               trust_seconds=trust_seconds, session=session,
-                                              cancel=cancel, **arguments)
+                                              cancel=cancel, bound_window=bound_window, **arguments)
                     if not result["ok"]:
                         return {**result, "completed": completed, "total": total,
                                 **({"steps": steps} if steps else {})}
                 elif kind == "wait":
                     ms = integer(arguments.get("ms"), "ms")
-                    number(ms, "ms", 0, 2147483647)
-                    if self._stopped.wait(ms / 1000):
+                    number(ms, "ms", 0, MAX_BATCH_WAIT_MS)
+                    wait_s = ms / 1000.0
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return {"ok": False, "decision": "timeout", "completed": completed, "total": total}
+                        if wait_s > remaining:
+                            if self._stopped.wait(remaining):
+                                raise InputStopped("input stopped")
+                            return {"ok": False, "decision": "timeout", "completed": completed, "total": total}
+                    if self._stopped.wait(wait_s):
                         raise InputStopped("input stopped")
                 elif kind in ("box", "text", "clear"):
                     with self._stop_lock:
@@ -661,6 +744,9 @@ class CompanionServer(ThreadingHTTPServer):
 
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
+            if timed_out():
+                return {"ok": False, "decision": "timeout", "completed": completed, "total": total,
+                        **({"steps": steps} if steps else {})}
             result = {"ok": True, "completed": completed, "total": total}
             if steps:
                 result.update(backend=steps[-1]["backend"], steps=steps)
@@ -674,10 +760,17 @@ class CompanionServer(ThreadingHTTPServer):
                             format=observation_options.get("format", "jpeg"),
                             quality=observation_options.get("quality", 82),
                             max_dimension=observation_options.get("max_dimension", 1280),
-                            grid=observation_options.get("grid", "auto"),
+                            grid=obs_grid,
                             uia=True,
                         )
-                        result["observation"] = obs if obs.get("ok") else settled
+                        if obs.get("ok"):
+                            if "changed" in settled:
+                                obs["changed"] = settled["changed"]
+                            if "changed_bbox" in settled:
+                                obs["changed_bbox"] = settled["changed_bbox"]
+                            result["observation"] = obs
+                        else:
+                            result["observation"] = settled
                     except Exception:
                         result["observation"] = settled
                 else:
@@ -827,8 +920,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if host is not None:
             raw = host.strip().lower()
             if raw.startswith("["):
-                hostname, sep, port_str = raw[1:].partition("]")
-                port_str = port_str[1:] if port_str.startswith(":") else ""
+                hostname, sep, tail = raw[1:].partition("]")
+                if not sep or (tail and not tail.startswith(":")):
+                    return False, "invalid Host header"
+                port_str = tail[1:] if tail.startswith(":") else ""
             else:
                 hostname, _, port_str = raw.partition(":")
             if hostname not in ("127.0.0.1", "localhost", "::1"):
@@ -848,6 +943,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length < 0:
             raise ValueError("invalid Content-Length")
+        if length > MAX_BODY_BYTES:
+            raise ValueError(f"request body exceeds {MAX_BODY_BYTES} bytes")
         raw = self.rfile.read(length)
         if len(raw) != length:
             raise ValueError("incomplete request body")
@@ -864,6 +961,9 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._json(200, self.server.health())
         elif self.path == "/state":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "unauthorized"})
+                return
             self._json(200, self.server.status())
         else:
             self._json(404, {"ok": False, "error": "unknown endpoint"})
@@ -897,10 +997,14 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if self.path == "/status":
             return 200, server.status()
         if self.path == "/capture":
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
             return 200, {"ok": True, **capture(**body)}
         if self.path == "/observe":
             return 200, server.observe(**body)
         if self.path == "/windows":
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
             return 200, {"ok": True, "windows": list_windows(**body)}
         if self.path == "/window/activate":
             return 200, server.window_activate(**body)
@@ -928,21 +1032,27 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if self.path == "/target_window":
             if body.get("visible") is False or body.get("bounds") is None:
                 server.overlay.clear_target_window()
-            else:
-                server.overlay.set_target_window(
-                    body.get("bounds"),
-                    color=body.get("color", "#facc15"),
-                    auto_hide=body.get("auto_hide", True),
-                )
+                return 200, {"ok": True}
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
+            server.overlay.set_target_window(
+                body.get("bounds"),
+                color=body.get("color", "#facc15"),
+                auto_hide=body.get("auto_hide", True),
+            )
             return 200, {"ok": True}
         if self.path == "/annotate":
             if server._stopped.is_set():
                 return 200, {"ok": False, "decision": "stopped"}
             server.annotate(**body)
             return 200, {"ok": True}
+        if self.path == "/cursor/move":
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
+            server.overlay.move(**body)
+            return 200, {"ok": True}
         callbacks = {
             "/annotate/clear": server.overlay.clear,
-            "/cursor/move": server.overlay.move,
             "/pill": server.overlay.set_pill,
             "/stop": server.stop_actions,
             "/resume": server.resume_actions,

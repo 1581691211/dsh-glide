@@ -272,9 +272,19 @@ class InputController:
         if self.guard.press("button", button):
             self.guard.release("button", button)
 
-    def _restore_cursor(self, saved):
+    def _restore_cursor(self, saved, target=None, settle_s=0.025):
         if saved is None or self.dry_run or self._stop.is_set():
             return
+        if settle_s > 0 and self._stop.wait(settle_s):
+            return
+        if target is not None:
+            current = _cursor_pos()
+            if current is not None:
+                dx, dy = current[0] - target[0], current[1] - target[1]
+                # If the user physically moved their mouse during the settle window,
+                # never yank their pointer back to the old saved position.
+                if dx * dx + dy * dy > 16 * 16:
+                    return
         try:
             self.move(*saved)
         except Exception:
@@ -284,22 +294,24 @@ class InputController:
         button = self._button(button)
         with self._lock:
             saved = _cursor_pos() if (not self.dry_run and (x is not None or y is not None)) else None
+            target = (int(x), int(y)) if (x is not None and y is not None) else None
             try:
                 self._move_if_requested(x, y)
                 self._click_in_place(button)
             finally:
-                self._restore_cursor(saved)
+                self._restore_cursor(saved, target=target)
 
     def double_click(self, button="left", x=None, y=None):
         button = self._button(button)
         with self._lock:
             saved = _cursor_pos() if (not self.dry_run and (x is not None or y is not None)) else None
+            target = (int(x), int(y)) if (x is not None and y is not None) else None
             try:
                 self._move_if_requested(x, y)
                 self._click_in_place(button)
                 self._click_in_place(button)
             finally:
-                self._restore_cursor(saved)
+                self._restore_cursor(saved, target=target)
 
     def scroll(self, amount, horizontal=False, x=None, y=None):
         amount = integer(amount, "amount")
@@ -307,11 +319,12 @@ class InputController:
             raise ValueError("invalid scroll parameters")
         with self._lock:
             saved = _cursor_pos() if (not self.dry_run and (x is not None or y is not None)) else None
+            target = (int(x), int(y)) if (x is not None and y is not None) else None
             try:
                 self._move_if_requested(x, y)
                 self._mouse(0x1000 if horizontal else 0x0800, amount * 120 & 0xFFFFFFFF)
             finally:
-                self._restore_cursor(saved)
+                self._restore_cursor(saved, target=target, settle_s=0.015)
 
     def type_text(self, text):
         if not isinstance(text, str):

@@ -23,8 +23,8 @@ Traditional computer-use plugins work as a black box: take a screenshot, silentl
 |---|---|---|
 | Screen awareness | Raw full-screen dump | DPI-aware capture + Windows UIA semantic tree (`@obsN:eM`) + auto 100px grid for Chromium/Electron apps |
 | "Show me, don't touch" | Not supported | **Full-screen transparent click-through canvas** (pixel-exact UIA boxes & labels + **glowing yellow target-window frame**) |
-| Mouse visibility & safety | Silently steals your cursor | **Smooth virtual cursor with click ripple** + **1ms pointer auto-restore** + **global Double-Esc agent-turn stop** + opt-in **Guardian two-phase confirmation** |
-| Cross-window speed | 4–5 slow LLM round-trips | **1–2 turn mixed `POST /batch`**: `activate` + `observeAfter` (screenshot + UIA `@obsN:eM`) + combined `box`/`text`/`focus`/`paste`/`clear` |
+| Mouse visibility & safety | Silently steals your cursor | **Smooth virtual cursor with click ripple** + **pointer auto-restore** + **global Double-Esc agent-turn stop** + opt-in **Guardian two-phase confirmation** |
+| Cross-window speed | Separate round-trips per step | **Mixed `POST /batch`**: `activate` + `observeAfter` (screenshot + UIA `@obsN:eM`) + combined `box`/`text`/`focus`/`paste`/`clear` |
 | Stuck keys / emergency abort | Risky on failure | **`InputGuard` down/up pairing** + topmost **TaskPill Stop** + `/stop` & `/resume` |
 | Desktop footprint | Heavy Electron / browser | Lightweight native **Python 3 + Win32 Layered Window** (zero npm runtime deps) |
 | DSH integration | External config | Native **Cordis bundle** + composer pill & voice mic (`conversation.input.left`) |
@@ -62,7 +62,7 @@ Once enabled for the current session via the **Glide** pill in the DSH composer:
 1. **`glide_observe`** — DPI-aware desktop or active-window capture (`jpeg` quality `82`, `maxDimension: 1280`) paired with a zero-dependency **Windows UIA COM MTA worker** (`uia: true` by default). Automatically overlays a subtle 100px coordinate ruler (`grid: "auto"`) when a Chromium/Electron window exposes `<= 6` UIA controls, and optionally lists visible desktop windows (`includeWindows: true`). Returns `observation_id`, `window` identity, `frame` (`scale_x`/`scale_y`), interactive `elements` (`@obsN:eM`, password fields redacted), and structured `noticeReason` fallback for text-only models.
 2. **`glide_annotate`** — Draw pixel-accurate highlight boxes and callouts on the transparent click-through canvas. Supports semantic UIA element targeting (`box @obsN:eM #22d3ee`, `text @obsN:eM #22d3ee: Label` — snaps directly to exact `rect_px` and auto-places labels without top-edge clipping) as well as explicit physical coordinates (`text X,Y` top-left / `nw` anchor), cursor glide, and `clear`, without emitting any real mouse/keyboard input.
 3. **`glide_control`** — Single-writer local `POST /batch` pipeline with idempotent `command_id` & `generation` safety. Supports cross-window `activate`, atomic UTF-16 clipboard `paste`, semantic UIA commands (`invoke @obsN:eM`, `focus`, `set_value field="..." value="..."`, with automatic `fallback_click` when a control lacks a UIA pattern), and coordinate DSL (`move X,Y [instant|fast|normal|slow]`, `click`, `scroll`, `type`, `hotkey`, `selection`). Runs confirmation-free by default (`guardian: "auto"`) with visible virtual-cursor glide + click ripple, while staying interruptible at any moment via physical mouse movement or Double-Esc; opt in to `guardian: "confirm"` for two-phase local approval. Pass `observeAfter: true` to attach a settled screenshot via **DisplayFrameFence** in the same turn.
-4. **`glide_session`** — Inspect companion status & recent audit timeline, update the floating `TaskPill` banner, trigger emergency `stop`, or `resume` after a stop.
+4. **`glide_session`** — Inspect companion status & recent audit timeline (`state`), run environment diagnostics (`doctor`), or trigger emergency `stop` (enable and resume from the DSH web client menu).
 
 ---
 
@@ -91,13 +91,19 @@ clear
   - The first time you click the **Glide** pill to turn it on, DSH-Glide asks you once to pick your preferred default mode (`Smooth Auto` vs `Two-Phase Confirm`), remembers it in `~/.dsh/dsh-glide-prefs.json`, and never interrupts again (you can switch anytime from the menu or override via `cordis.patch.yml`).
 - **Smooth Auto (`guardian: "auto"`)**:
   - Batches execute confirmation-free with a visible virtual-cursor glide (120ms `fast` default), cyan click ripple, and topmost `TaskPill` indicator.
-  - **Non-intrusive control & global Double-Esc stop**: Native controls use mouse-free Windows UIA; coordinate clicks automatically restore your hardware pointer in ~1ms so your mouse stays free. Double-tapping `Esc` (via `WH_KEYBOARD_LL`) or clicking TaskPill **Stop** immediately revokes companion authority, blocks all subsequent tool calls, **cancels the active DSH agent turn via `sessionController.cancel`**, hides the virtual cursor, and releases all held keys (optional `--takeover` flag enables pause-on-mouse-move if desired).
+  - **Non-intrusive control & global Double-Esc stop**: Native controls use mouse-free Windows UIA; coordinate clicks settle briefly (~25ms) and restore your hardware pointer when you haven't moved it yourself, leaving the Glide virtual cursor visible. Double-tapping `Esc` (via `WH_KEYBOARD_LL`) or clicking TaskPill **Stop** immediately revokes companion authority, blocks all subsequent companion endpoints, **cancels the active DSH agent turn via `sessionController.cancel`**, hides the virtual cursor and target border, and releases all held keys (optional `--takeover` flag enables pause-on-mouse-move if desired).
+  - **Window-bound batches & deadline enforcement**: Every `/batch` binds to its active target `WindowIdentity` (`HWND + PID + process creation time`, updated explicitly on `activate`) and aborts with `stale_target` if foreground focus drifts before keyboard/click injection. Batches also carry a server-side `deadline_ms` budget so timed-out client calls cannot leave orphaned input running.
 - **Two-Phase Confirm (`guardian: "confirm"`)**:
   - The virtual cursor glides to the target and opens a local-hardware-verified `Confirm / Cancel` card (`GetCurrentInputMessageSource` rejects synthetic/scripted approvals).
-  - **Session trust window (`guardianTrustSeconds`, default `300s`)**: One approval covers subsequent low-risk steps in the same session, while destructive/high-risk actions (e.g. Delete/Submit/Pay hotkeys or UIA targets) still prompt independently.
-- **Stuck-input protection (`InputGuard`) & Password Redaction**: Every `down` transition is tracked and released in reverse order on `/stop` or TaskPill **Stop**; UIA password fields are redacted before returning to the model.
-- **Hardened loopback IPC**: The companion binds strictly to `127.0.0.1` on an ephemeral port, authenticates every POST with a per-launch 32-byte random Bearer token (constant-time HMAC), **rejects any browser `Origin` header and foreign `Host` header (anti-DNS-rebinding)**, and sets `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`.
-- **Anti-virus note**: Low-level Win32 hooks and `SendInput` are standard Windows desktop-automation APIs; source code is 100% readable, unobfuscated Python & JS under MIT.
+  - **Session trust window (`guardianTrustSeconds`, default `300s`)**: One approval covers subsequent low-risk steps in the same session, while destructive/high-risk hotkeys or UIA target names prompt independently.
+- **Stuck-input protection (`InputGuard`) & Password Redaction**: Every `down` transition is tracked and released in reverse order on `/stop`, TaskPill **Stop**, or cross-session ownership handoff; UIA password fields are redacted before returning to the model.
+- **Hardened loopback IPC**: The companion binds strictly to `127.0.0.1` on an ephemeral port, authenticates `POST` endpoints and `GET /state` with a per-launch 32-byte random Bearer token (constant-time HMAC), enforces a 64 KiB body cap, **rejects any browser `Origin` header and foreign `Host` header (anti-DNS-rebinding)**, and sets `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`.
+- **Privacy & Data Flow**: Screenshots and Windows UIA element trees are sent to the model provider you configured in DSH (never to any third-party DSH-Glide server). Optional experimental cloud STT sends recorded audio only to the `GLIDE_STT_URL` endpoint you configure.
+- **Known Limitations**:
+  - **OS**: Windows 10 (build 2004+ recommended for `WDA_EXCLUDEFROMCAPTURE` clean screenshots) / Windows 11 only.
+  - **UIPI / UAC**: Windows blocks `SendInput` against elevated/admin windows and the UAC Secure Desktop unless running elevated.
+  - **Hover menus & clipboard**: Auto-restoring the pointer after coordinate clicks may close hover-sensitive submenus; `paste` replaces clipboard text (`CF_UNICODETEXT`).
+  - **Voice input**: Marked **Experimental**; requires local `faster-whisper` model download or a configured `GLIDE_STT_URL`.
 
 ---
 
@@ -125,7 +131,7 @@ python scripts/record_demo_gif.py
 - **DSH Desktop (Electron) — from GitHub (Recommended)**: Open **Settings → Plugins → Install**, and enter:
   - `github:1581691211/dsh-glide`
 - **DSH Desktop — local development junction**:
-  - `link:D:/Projects/dsh-glide` *(mounts the source directory directly without copying files)*
+  - `link:/path/to/dsh-glide` *(mounts a local checkout directly without copying files)*
   *(Note: the `desktop` profile is managed exclusively by the Electron app, so `dsh plugin --profile desktop` is intentionally blocked by the CLI.)*
 - **DSH Web profile (CLI)**:
 
@@ -155,7 +161,7 @@ Click the **microphone** button next to the **Glide** pill in the DSH composer t
 - **Zero-dependency Windows capture**: Pure Win32 `winmm.dll` 16 kHz mono PCM recording with live RMS audio level driving the 4-bar frosted `TaskPill` waveform.
 - **Pluggable transcription**:
   - **Offline local**: Uses `faster-whisper` automatically (set `GLIDE_WHISPER_MODEL=small` or a local model directory; optionally set `HF_ENDPOINT` for mirror acceleration).
-  - **OpenAI-compatible API**: Set `GLIDE_STT_URL` (e.g. `https://api.openai.com/v1/audio/transcriptions`) and `GLIDE_STT_KEY` (+ optional `GLIDE_STT_MODEL`) for zero-download cloud transcription.
+  - **OpenAI-compatible API**: Set `GLIDE_STT_URL` (e.g. `https://api.openai.com/v1/audio/transcriptions`) and `GLIDE_STT_API_KEY` (alias `GLIDE_STT_KEY`, plus optional `GLIDE_STT_MODEL`) for zero-download cloud transcription.
 - **Native composer injection & direct send**: Inserts transcripts directly at the cursor via DSH's `inputActions.captureInsertion()` / `insertText()` (with conflict audit logging and clipboard fallback), or enable **Voice + Screen** / **Steer Mode** to send voice transcripts with a pre-captured desktop screenshot directly through `sessionController.prompt` (`queue` or `steer` mode) with 1.5s idempotent deduplication.
 
 ## Requirements

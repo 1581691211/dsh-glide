@@ -115,6 +115,10 @@ class LayeredDesktop:
         self._update = _bind(user, "UpdateLayeredWindow", wintypes.BOOL, hwnd, handle, point,
                              ctypes.POINTER(_Size), handle, point, wintypes.COLORREF,
                              ctypes.POINTER(_BlendFunction), wintypes.DWORD)
+        try:
+            self._set_display_affinity = _bind(user, "SetWindowDisplayAffinity", wintypes.BOOL, hwnd, wintypes.DWORD)
+        except AttributeError:
+            self._set_display_affinity = None
 
     def _dispatch(self, hwnd, message, wparam, lparam):
         window = self._windows.get(hwnd)
@@ -176,7 +180,7 @@ class LayeredWindow:
     """A small native popup. Only its owner may present or destroy it."""
 
     def __init__(self, desktop, click_through=False, on_click=None, on_key=None,
-                 require_local_input=False):
+                 require_local_input=False, exclude_from_capture=False):
         self.desktop = desktop
         self.on_click, self.on_key = on_click, on_key
         self.require_local_input = require_local_input
@@ -191,6 +195,13 @@ class LayeredWindow:
         self.hwnd = _checked(desktop._create(style, desktop._class_name, "DSH Glide", 0x80000000,
                                              0, 0, 1, 1, None, None, desktop._instance, None))
         desktop._windows[self.hwnd] = self
+        if exclude_from_capture and getattr(desktop, "_set_display_affinity", None) is not None:
+            try:
+                # WDA_EXCLUDEFROMCAPTURE (0x11) keeps the border visible to the user
+                # while keeping BitBlt / WGC screenshots clean on Windows 10 2004+.
+                desktop._set_display_affinity(self.hwnd, 0x00000011)
+            except Exception:
+                pass
 
     def present(self, image, x, y, hit_rects=None):
         self.x, self.y = x, y

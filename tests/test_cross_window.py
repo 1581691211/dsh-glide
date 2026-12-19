@@ -232,6 +232,47 @@ class CrossWindowTests(unittest.TestCase):
         self.assertEqual(image.getpixel((100, 30)), (255, 0, 0))
         self.assertEqual(high["sha256"], clean["sha256"])
 
+    def test_p1_observe_after_accepts_grid_auto_and_validates_upfront(self):
+        status, body = self.post("/batch", {
+            "guardian": "auto",
+            "commands": [{"kind": "action", "method": "paste_text", "arguments": {"text": "ok"}}],
+            "observe_after": {"grid": "auto", "uia": True, "scale": 0.5, "timeout_ms": 40},
+        })
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["ok"])
+        self.assertIn("observation", body)
+        self.assertIn("observation_id", body["observation"])
+
+        # Bad observe_after grid must reject upfront BEFORE running paste_text.
+        before = len(self.server.controller.events)
+        bad_status, _ = self.post("/batch", {
+            "guardian": "auto",
+            "commands": [{"kind": "action", "method": "paste_text", "arguments": {"text": "SHOULD_NOT_RUN"}}],
+            "observe_after": {"grid": "invalid-mode"},
+        })
+        self.assertEqual(bad_status, 400)
+        self.assertEqual(len(self.server.controller.events), before)
+
+    def test_p0_target_window_binding_aborts_paste_when_foreground_drifts(self):
+        from companion.observation import WindowIdentity
+        win_a = WindowIdentity(hwnd=101, pid=1001, process_create_time=1,
+                               process="notepad.exe", title="A", bounds_px=(0, 0, 800, 600))
+        win_b = WindowIdentity(hwnd=202, pid=2002, process_create_time=2,
+                               process="terminal.exe", title="B", bounds_px=(0, 0, 800, 600))
+        server = CompanionServer(headless=True, dry_run=False)
+        try:
+            with patch("companion.server.get_foreground_window", side_effect=[win_a, win_b]), \
+                    patch.object(server.controller, "execute") as execute:
+                res = server.batch(
+                    [{"kind": "action", "method": "paste_text", "arguments": {"text": "SECRET"}}],
+                    guardian="auto",
+                )
+            self.assertEqual(res["ok"], False)
+            self.assertEqual(res["error"], "stale_target")
+            execute.assert_not_called()
+        finally:
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

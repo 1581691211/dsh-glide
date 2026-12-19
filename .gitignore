@@ -11,4 +11,5 @@ coverage/
 preview_qa.png
 *.tgz
 HANDOFF-*.md
+docs/REVIEW-BRIEF-*.md
 

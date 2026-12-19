@@ -30,7 +30,7 @@ class ServerAuthorityTests(unittest.TestCase):
         return request(self.server.port, path, body, self.server.token)
 
     def state(self):
-        status, body = request(self.server.port, "/state", method="GET")
+        status, body = request(self.server.port, "/state", method="GET", token=self.server.token)
         self.assertEqual(status, 200)
         return body
 
@@ -202,6 +202,12 @@ class ServerAuthorityTests(unittest.TestCase):
         self.assertEqual(self.post("/observe", {"scale": 0.25}), (200, {"ok": False, "decision": "stopped"}))
         self.assertEqual(self.post("/annotate", {"kind": "box", "x": 1, "y": 2, "width": 10, "height": 10}),
                          (200, {"ok": False, "decision": "stopped"}))
+        self.assertEqual(self.post("/target_window", {"bounds": [0, 0, 100, 100]}),
+                         (200, {"ok": False, "decision": "stopped"}))
+        self.assertEqual(self.post("/cursor/move", {"x": 10, "y": 20}),
+                         (200, {"ok": False, "decision": "stopped"}))
+        self.assertEqual(self.post("/windows"), (200, {"ok": False, "decision": "stopped"}))
+        self.assertEqual(self.post("/capture"), (200, {"ok": False, "decision": "stopped"}))
 
     def test_resume_cannot_rearm_an_in_flight_stopped_command(self):
         started, release = threading.Event(), threading.Event()
@@ -227,6 +233,50 @@ class ServerAuthorityTests(unittest.TestCase):
         self.assertEqual(terminal[1]["status"], "unknown_effect")
         self.assertEqual(self.post("/resume"), (200, {"ok": True}))
         self.assertEqual(self.post("/batch", batch), terminal)
+
+    def test_p0_batch_deadline_aborts_before_late_paste(self):
+        status, body = self.post("/batch", {
+            "guardian": "auto",
+            "deadline_ms": 30,
+            "commands": [
+                {"kind": "wait", "ms": 200},
+                {"kind": "action", "method": "paste_text", "arguments": {"text": "MOCK_ONLY"}},
+            ],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(body["ok"], False)
+        self.assertEqual(body["decision"], "timeout")
+        self.assertEqual(body["completed"], 0)
+        self.assertFalse(any(ev[0] == "paste_text" for ev in self.server.controller.events))
+
+    def test_p1_get_state_requires_auth_and_session_handoff_releases_held_buttons(self):
+        unauth_status, _ = request(self.server.port, "/state", method="GET")
+        self.assertEqual(unauth_status, 401)
+        self.assertEqual(self.post("/action", {"method": "down", "guardian": "auto", "session": "sx"}),
+                         (200, {"ok": True}))
+        self.assertEqual(self.server.controller.guard.pressed, (("button", "left"),))
+        self.assertEqual(self.post("/action", {"method": "move", "arguments": {"x": 5, "y": 6},
+                                               "guardian": "auto", "session": "sy"}),
+                         (200, {"ok": True}))
+        self.assertEqual(self.server.controller.guard.pressed, ())
+
+    def test_p1_inflight_observe_revoked_by_stop_does_not_leak_screenshot(self):
+        started, release = threading.Event(), threading.Event()
+        orig_observe = self.server.observation.observe
+
+        def blocking_observe(**kwargs):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return orig_observe(**kwargs)
+
+        with patch.object(self.server.observation, "observe", side_effect=blocking_observe):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(self.post, "/observe", {"scale": 0.25, "uia": False})
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.post("/stop"), (200, {"ok": True}))
+                release.set()
+                status, body = pending.result(timeout=5)
+        self.assertEqual((status, body), (200, {"ok": False, "decision": "stopped"}))
 
     def test_non_destructive_move_scroll_copy_skip_confirm_when_trust_enabled(self):
         # With default trust window (>0), pure navigation/read actions run smoothly

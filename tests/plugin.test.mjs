@@ -354,10 +354,13 @@ test('glide_control observeAfter attaches DisplayFrameFence screenshot in one tu
   assert(combined.observation && combined.observation.width > 0)
   assert.match(combined.observation.observation_id, /^obs\d+$/)
   assert(Array.isArray(combined.observation.elements))
+  assert.equal(combined.observation.data, undefined)
+  assert.equal(combined.observation.frame?.data, undefined)
   assert.equal(combined.attachment.mediaType, 'image/jpeg')
   const blocks = host.tools.get('glide_control').output.render({}, combined)
   assert.equal(blocks.length, 2)
   assert.equal(blocks[1].type, 'image')
+  assert(!blocks[0].text.includes('"data":'))
 
   // Voice pre-capture + autoSend with includeScreen attaches screenshot on the very first prompt.
   assert.equal((await host.route('voice/start', { id: 'fast-s', body: { captureScreen: true } })).recording, true)

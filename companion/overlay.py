@@ -309,7 +309,7 @@ class WindowBorder:
         self.root = root
         self._bounds = bounds
         self._edges = {
-            side: LayeredWindow(desktop, click_through=True)
+            side: LayeredWindow(desktop, click_through=True, exclude_from_capture=True)
             for side in ("top", "bottom", "left", "right")
         }
         self._hide_after = None

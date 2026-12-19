@@ -408,16 +408,21 @@ class CaptureMaxDimensionTests(unittest.TestCase):
         ctrl = InputController(dry_run=False)
         moves = []
         clicks = []
-        with patch("companion.executor._cursor_pos", return_value=(123, 456)), \
+        with patch("companion.executor._cursor_pos", side_effect=[(123, 456), (700, 500)]), \
                 patch.object(ctrl, "move", side_effect=lambda x, y: moves.append((x, y))), \
                 patch.object(ctrl, "_click_in_place", side_effect=lambda b: clicks.append(b)):
             ctrl.click("left", 700, 500)
             self.assertEqual(moves, [(700, 500), (123, 456)])
             self.assertEqual(clicks, ["left"])
-            moves.clear()
-            clicks.clear()
+
+        # If the user physically moved their mouse during the settle window, do NOT yank it back.
+        moves.clear()
+        clicks.clear()
+        with patch("companion.executor._cursor_pos", side_effect=[(123, 456), (300, 300)]), \
+                patch.object(ctrl, "move", side_effect=lambda x, y: moves.append((x, y))), \
+                patch.object(ctrl, "_click_in_place", side_effect=lambda b: clicks.append(b)):
             ctrl.double_click("left", 800, 600)
-            self.assertEqual(moves, [(800, 600), (123, 456)])
+            self.assertEqual(moves, [(800, 600)])
             self.assertEqual(clicks, ["left", "left"])
 
 
