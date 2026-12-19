@@ -16,13 +16,18 @@ def main(argv=None):
     parser.add_argument("--token")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--allow-test-approval", action="store_true", default=None,
+                        help="allow HTTP Guardian approval for testing")
+    parser.add_argument("--no-hooks", action="store_true", help="disable global physical input hooks")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
 
     try:
         server = CompanionServer(args.host, args.port, args.token,
-                                 headless=args.headless, dry_run=args.dry_run)
+                                 headless=args.headless, dry_run=args.dry_run,
+                                 allow_test_approval=args.allow_test_approval,
+                                 enable_hooks=not args.no_hooks)
     except ValueError as exc:
         parser.error(str(exc))
 

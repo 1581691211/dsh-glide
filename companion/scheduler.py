@@ -37,7 +37,8 @@ class ActionScheduler:
             return self._in_flight
 
     def execute(self, session_id, callback, *, expected_generation=None,
-                command_id=None, deadline=None):
+                command_id=None, deadline=None, fail_fast=False, claim_idle=False):
+        """Admit a callback, optionally rejecting concurrent work or claiming an idle lane."""
         if not isinstance(session_id, str):
             raise ValueError("session_id must be a string")
         if command_id is not None and (not isinstance(command_id, str) or not command_id):
@@ -46,9 +47,6 @@ class ActionScheduler:
             raise ValueError("deadline must be a finite monotonic time")
         authority = self.authority
         with self._condition:
-            if (authority.owner_session not in (None, session_id) or
-                    self._in_flight is not None and self._in_flight.session_id != session_id):
-                raise SchedulerBusy("another session owns the input lane")
             if command_id is not None:
                 previous = authority.get_receipt(command_id)
                 if previous is not None:
@@ -60,9 +58,17 @@ class ActionScheduler:
             authority.check_generation(expected_generation)
             if authority.state not in ACTIVE_STATES:
                 raise AuthorityUnavailable(authority.state)
+            busy = self._in_flight is not None or bool(self._waiting)
+            if fail_fast and busy:
+                raise SchedulerBusy("execution lane is busy")
+            if (authority.owner_session not in (None, session_id) and
+                    (not claim_idle or busy)):
+                raise SchedulerBusy("another session owns the input lane")
+            if self._in_flight is not None and self._in_flight.session_id != session_id:
+                raise SchedulerBusy("another session owns the input lane")
             if self._writer_thread == get_ident() or len(self._waiting) >= RECEIPT_LIMIT:
                 raise SchedulerBusy("execution lane is busy")
-            if authority.owner_session is None:
+            if authority.owner_session != session_id:
                 authority.set_owner(session_id)
             receipt = Receipt(command_id, session_id, authority.generation, "in_progress")
             cancel = authority.cancel_event

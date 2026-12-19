@@ -35,6 +35,10 @@ class _Size(ctypes.Structure):
     _fields_ = [("cx", wintypes.LONG), ("cy", wintypes.LONG)]
 
 
+class _InputMessageSource(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int), ("origin_id", ctypes.c_int)]
+
+
 def _bind(dll, name, result, *args):
     function = getattr(dll, name)
     function.argtypes = args
@@ -93,6 +97,8 @@ class LayeredDesktop:
         self._position = _bind(user, "SetWindowPos", wintypes.BOOL, hwnd, hwnd,
                                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, uint)
         self._get_cursor_pos = _bind(user, "GetCursorPos", wintypes.BOOL, point)
+        self._get_input_source = _bind(user, "GetCurrentInputMessageSource", wintypes.BOOL,
+                                       ctypes.POINTER(_InputMessageSource))
         self._get_foreground = _bind(user, "GetForegroundWindow", hwnd)
         self._set_foreground = _bind(user, "SetForegroundWindow", wintypes.BOOL, hwnd)
         self._capture = _bind(user, "SetCapture", hwnd, hwnd)
@@ -126,6 +132,13 @@ class LayeredDesktop:
         if self._get_cursor_pos(ctypes.byref(point)):
             return point.x, point.y
         return None
+
+    def local_input(self):
+        source = _InputMessageSource()
+        # IMO_HARDWARE, with a known device. Reject normal SendInput and
+        # window messages whose input source is unavailable.
+        return (bool(self._get_input_source(ctypes.byref(source))) and
+                source.origin_id == 1 and source.device_type != 0)
 
     def present(self, hwnd, image, x, y):
         """Upload a top-down, premultiplied BGRA DIB with per-pixel alpha."""
@@ -162,9 +175,11 @@ class LayeredDesktop:
 class LayeredWindow:
     """A small native popup. Only its owner may present or destroy it."""
 
-    def __init__(self, desktop, click_through=False, on_click=None, on_key=None):
+    def __init__(self, desktop, click_through=False, on_click=None, on_key=None,
+                 require_local_input=False):
         self.desktop = desktop
         self.on_click, self.on_key = on_click, on_key
+        self.require_local_input = require_local_input
         self.hit_rects = {}
         self.x = self.y = 0
         self.visible = False
@@ -240,6 +255,11 @@ class LayeredWindow:
             self.desktop._set_cursor(self.desktop._hand if self.hover() else self.desktop._arrow)
             return 1
         if message in (0x0201, 0x0202):  # WM_LBUTTONDOWN / WM_LBUTTONUP
+            if self.require_local_input and not self.desktop.local_input():
+                if self._pressed is not None:
+                    self._pressed = None
+                    self.desktop._release_capture()
+                return 0
             x, y = ctypes.c_short(lparam & 0xffff).value, ctypes.c_short((lparam >> 16) & 0xffff).value
             hit = self.hit(x, y)
             if message == 0x0201 and hit:
@@ -256,6 +276,8 @@ class LayeredWindow:
         if message == 0x0215:  # WM_CAPTURECHANGED
             self._pressed = None
         if message == 0x0101 and wparam in (0x0D, 0x1B) and self.on_key:  # WM_KEYUP
+            if self.require_local_input and not self.desktop.local_input():
+                return 0
             self.restore_focus()
             self.on_key("enter" if wparam == 0x0D else "escape")
             return 0

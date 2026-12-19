@@ -172,7 +172,8 @@ class GuardianPrompt:
         self._frame = None
         self._bounds = desktop_bounds()
         self.window = LayeredWindow(desktop, on_click=lambda hit: self._decide(hit == "confirm"),
-                                    on_key=lambda key: self._decide(key == "enter"))
+                                    on_key=lambda key: self._decide(key == "enter"),
+                                    require_local_input=True)
         try:
             self._tick()
         except Exception:
