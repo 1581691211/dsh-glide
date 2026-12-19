@@ -17,7 +17,7 @@ from PIL import Image
 
 from companion import __version__
 from companion.executor import InputGuard
-from companion.overlay import Guardian, GuardianBusy, Overlay
+from companion.overlay import Guardian, GuardianBusy, Overlay, TaskPill
 from companion.server import CompanionServer
 
 
@@ -162,6 +162,23 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.server.overlay.annotations, [])
         self.assertEqual(self.post("/pill", {"text": "Working", "visible": False}), (200, {"ok": True}))
         self.assertEqual(self.server.overlay.pill, {"text": "Working", "visible": False})
+        # A running status must stay up until the plugin closes the task.
+        self.assertEqual(self.post("/pill", {"text": "Working", "visible": True, "auto_hide": False}),
+                         (200, {"ok": True}))
+        self.assertFalse(self.server.overlay.pill_auto_hide)
+        self.assertEqual(self.post("/pill", {"visible": False}), (200, {"ok": True}))
+        self.assertFalse(self.server.overlay.pill["visible"])
+
+    def test_pill_is_hidden_until_a_status_is_reported(self):
+        # Spawning the helper for a capture or an annotation must not drop a
+        # topmost bar on the user's screen; only stop/resume raise the pill.
+        self.assertEqual(self.server.overlay.pill, {"text": "DSH Glide", "visible": False})
+
+    def test_task_pill_dismisses_itself(self):
+        # "Stopped" would otherwise stay topmost forever: nothing except
+        # stop/resume ever touches the pill, so it hides on a timer.
+        self.assertGreater(TaskPill.HIDE_AFTER_MS, 0)
+        self.assertLessEqual(TaskPill.HIDE_AFTER_MS, 15000)
 
     def test_auto_action_and_validation(self):
         action = {"method": "click", "arguments": {"x": 9, "y": 8}, "guardian": "auto"}

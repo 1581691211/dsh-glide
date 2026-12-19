@@ -44,6 +44,11 @@ def _place_window(window, x, y, width, height, click_through=False):
 class TaskPill:
     """Topmost task status window with a real, clickable Stop button."""
 
+    # A task pill reports work in progress and must not outlive it, so a
+    # terminal status ("Stopped", "Ready") clears itself; a running status is
+    # shown with auto_hide=False until the plugin closes the task.
+    HIDE_AFTER_MS = 6000
+
     def __init__(self, root, on_stop):
         import tkinter as tk
 
@@ -51,13 +56,15 @@ class TaskPill:
         self.window.withdraw()
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
+        self._hide = None
         self.label = tk.Label(self.window, text="DSH Glide", bg="#202631", fg="white",
                               font=("Segoe UI", 11), padx=12)
         self.label.pack(side="left", fill="both", expand=True)
         tk.Button(self.window, text="Stop", command=on_stop, bg="#b52d3b", fg="white",
                   relief="flat", padx=14).pack(side="right", fill="y")
 
-    def update(self, text, visible):
+    def update(self, text, visible, auto_hide=True):
+        self._cancel_hide()
         self.label.configure(text=text)
         if not visible:
             self.window.withdraw()
@@ -67,6 +74,20 @@ class TaskPill:
         # Position on the primary monitor, including when monitors have negative origins.
         x = (self.window.winfo_screenwidth() - width) // 2
         _place_window(self.window, x, 18, width, 40)
+        if auto_hide:
+            self._hide = self.window.after(self.HIDE_AFTER_MS, self._auto_hide)
+
+    def _auto_hide(self):
+        self._hide = None
+        self.window.withdraw()
+
+    def _cancel_hide(self):
+        if self._hide is not None:
+            try:
+                self.window.after_cancel(self._hide)
+            except Exception:
+                pass
+            self._hide = None
 
 
 class Overlay:
@@ -77,7 +98,10 @@ class Overlay:
         self.on_stop = on_stop or (lambda: None)
         self.cursor = None
         self.annotations = []
-        self.pill = {"text": "DSH Glide", "visible": True}
+        # Hidden until stop/resume reports something: simply spawning the
+        # companion for a capture must not drop a bar on the user's screen.
+        self.pill = {"text": "DSH Glide", "visible": False}
+        self.pill_auto_hide = True
         self.confirmation = None
         self._lock = threading.RLock()
         self._queue = queue.Queue()
@@ -199,20 +223,24 @@ class Overlay:
     def _clear_annotations(self):
         self._canvas.delete("annotation")
 
-    def set_pill(self, text=None, visible=None):
+    def set_pill(self, text=None, visible=None, auto_hide=None):
         if text is not None and not isinstance(text, str):
             raise ValueError("pill text must be a string")
         if visible is not None and type(visible) is not bool:
             raise ValueError("visible must be a boolean")
+        if auto_hide is not None and type(auto_hide) is not bool:
+            raise ValueError("auto_hide must be a boolean")
         with self._lock:
             if text is not None:
                 self.pill["text"] = text
             if visible is not None:
                 self.pill["visible"] = visible
-            self._post(self._update_pill, self.pill.copy())
+            if auto_hide is not None:
+                self.pill_auto_hide = auto_hide
+            self._post(self._update_pill, self.pill.copy(), self.pill_auto_hide)
 
-    def _update_pill(self, state):
-        self._task_pill.update(**state)
+    def _update_pill(self, state, auto_hide):
+        self._task_pill.update(auto_hide=auto_hide, **state)
 
     def show_confirmation(self, request_id, x, y, callback):
         with self._lock:

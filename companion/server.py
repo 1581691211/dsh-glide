@@ -99,7 +99,7 @@ class CompanionServer(ThreadingHTTPServer):
                 self.controller.release_all()
             finally:
                 self.overlay.clear()
-                self.overlay.set_pill("Stopped", True)
+                self.overlay.set_pill("Stopped", True, True)
 
     def resume_actions(self):
         with self._stop_lock:
@@ -108,7 +108,7 @@ class CompanionServer(ThreadingHTTPServer):
             self.controller.reset_stop()
             self.guardian.reset_stop()
             self._stopped.clear()
-            self.overlay.set_pill("Ready", True)
+            self.overlay.set_pill("Ready", True, True)
 
     def request_shutdown(self):
         """Shut down from a thread other than the serving thread."""

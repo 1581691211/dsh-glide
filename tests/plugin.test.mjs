@@ -143,6 +143,8 @@ test('config-enabled live plugin controls and annotates, then stop/resume and un
   const session = await host.call('session')
   assert(session.running)
   assert(session.recentAudit.some(entry => entry.path === '/action' && entry.ok))
+  // The pill follows the task: raised as "Working" and lowered when it ends.
+  assert(session.recentAudit.some(entry => entry.path === '/pill' && entry.ok))
   assert.equal((await host.call('session', {}, 'b')).recentAudit.length, 0)
   const pid = session.pid
   const batch = host.call('control', { commands: 'wait 60000;click' })
@@ -157,10 +159,21 @@ test('config-enabled live plugin controls and annotates, then stop/resume and un
   assert.equal((await host.call('control', { commands: 'click' }, 'b')).ok, false)
   assert.equal((await host.call('control', { commands: 'down left' })).ok, true)
   assert.equal((await host.route('toggle', { body: { enabled: false } })).stopped, true)
+  // Turning Glide off releases the desktop: the helper (and its topmost task
+  // pill) must not survive the session that disabled it.
+  await delay(50)
+  assert.equal((await host.call('session')).running, false)
+  assertExited(pid)
+  // The bridge itself stays usable: re-enabling respawns the helper.
+  assert.equal((await host.route('toggle', { body: { enabled: true } })).enabled, true)
+  assert.equal((await host.route('resume')).stopped, false)
+  assert.equal((await host.call('control', { commands: 'click' })).ok, true)
+  assert((await host.call('session')).running)
+  const restarted = (await host.call('session')).pid
   await host.dispose()
   assert.equal(host.tools.size, 0)
   assert.equal(host.routes.size, 0)
-  assertExited(pid)
+  assertExited(restarted)
 })
 
 test('default guardian confirms instead of executing automatically, and unload cancels it', async t => {
