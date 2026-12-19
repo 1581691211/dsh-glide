@@ -7,6 +7,7 @@ import os
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -14,9 +15,11 @@ from . import __version__
 from .capture import capture, integer, number, wait_for_frame
 from .executor import InputController, InputStopped
 from .hooks import PhysicalInputMonitor, Win32InputHooks
+from .observation import FrameStore, ObservationService, get_foreground_window
 from .overlay import Guardian, GuardianBusy, Overlay, cursor_duration
 from .scheduler import ActionScheduler, SchedulerBusy
 from .session import AuthorityUnavailable, SessionAuthority, StaleGeneration
+from .uia import UIAWorker
 from .voice import VoiceBusy, VoiceCancelled, VoiceEngine, VoiceIdle
 
 
@@ -83,9 +86,24 @@ def _is_high_risk(method, arguments):
 
 def _is_non_destructive(method, arguments):
     """Navigation/read actions skip confirm unless strict per-step mode (trust_seconds=0)."""
-    return method in ("move", "scroll") or (
+    return method in ("move", "scroll", "focus") or (
         method == "selection" and arguments.get("operation") == "copy"
     )
+
+
+def _is_high_risk_element(method, name):
+    return method in ("invoke", "set_value") and any(
+        keyword in name.casefold() for keyword in (
+            "delete", "remove", "format", "pay", "checkout", "send", "submit",
+            "uninstall", "shutdown", "删除", "清空", "付款", "支付", "购买", "发送", "提交", "卸载", "关机"))
+
+
+def _element_error(status):
+    if status in ("unavailable", "degraded", "closed", "busy", "starting", "disabled"):
+        status = "uia_unavailable"
+    if status == "stopped":
+        return {"ok": False, "decision": "stopped"}
+    return {"ok": False, "error": status}
 
 
 class CompanionServer(ThreadingHTTPServer):
@@ -94,7 +112,7 @@ class CompanionServer(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, host="127.0.0.1", port=0, token=None, *, headless=False,
-                 dry_run=False, enable_hooks=True, allow_test_approval=None):
+                 dry_run=False, enable_hooks=True, allow_test_approval=None, uia_backend=None):
         if host != "127.0.0.1":
             raise ValueError("the companion must bind to 127.0.0.1")
         if token is None:
@@ -117,8 +135,15 @@ class CompanionServer(ThreadingHTTPServer):
         self._trust = {}
         self._trust_lock = threading.Lock()
         self._trust_generation = None
+        self._observe_lock = threading.Lock()
+        self._observations_lock = threading.Lock()
+        self._observations = OrderedDict()
         super().__init__((host, port), CompanionHandler)
         try:
+            self.frame_store = FrameStore()
+            self.uia = UIAWorker(backend=uia_backend)
+            self.observation = ObservationService(self.frame_store, self.uia)
+            self._simulate_uia = dry_run and uia_backend is None
             self.controller = InputController(dry_run=dry_run)
             self.voice = VoiceEngine(dry_run=dry_run)
             self.overlay = Overlay(headless=headless, on_stop=self.stop_actions,
@@ -146,7 +171,34 @@ class CompanionServer(ThreadingHTTPServer):
                     "owner_session": self.authority.owner_session,
                     "last_reason": self.authority.last_reason,
                     "hooks_active": self.hooks.running,
+                    "uia_status": self.uia.status,
                     "in_flight": asdict(in_flight) if in_flight is not None else None}
+
+    def observe(self, scope="desktop", region=None, scale=1.0, format="jpeg", quality=82,
+                max_dimension=1280, grid=False, uia=True, element_limit=80):
+        with self._observe_lock:
+            generation = self.authority.generation
+            observation = self.observation.observe(
+                generation=generation, scope=scope, region=region, scale=scale, format=format,
+                quality=quality, max_dimension=max_dimension, grid=grid, uia=uia,
+                element_limit=element_limit)
+            # Publish in capture order, and discard results revoked during capture.
+            with self.authority._condition:
+                if generation == self.authority.generation:
+                    with self._observations_lock:
+                        self._observations[observation.observation_id] = observation
+                        if len(self._observations) > 8:
+                            self._observations.popitem(last=False)
+        result = observation.to_dict()
+        return {"ok": True, **result["frame"], **result}
+
+    def _latest_observation(self):
+        with self._observations_lock:
+            return next(reversed(self._observations.values()), None)
+
+    def _matches_observation(self, expected):
+        latest = self._latest_observation()
+        return expected is None or (latest is not None and latest.observation_id == expected)
 
     def _schedule(self, session, callback, command_id, expected_generation, stopped_result):
         if expected_generation is not None:
@@ -234,6 +286,24 @@ class CompanionServer(ThreadingHTTPServer):
         x_arg, y_arg = arguments.get("x"), arguments.get("y")
         high_risk = _is_high_risk(method, arguments)
         non_destructive = _is_non_destructive(method, arguments)
+        refusal = self._authorize_action(
+            guardian, timeout, trust_seconds, session, speed, cancel, high_risk, non_destructive,
+            x_arg, y_arg, lambda x, y: _action_summary(method, arguments, x, y))
+        if refusal is not None:
+            return refusal
+
+        try:
+            if cancel.is_set() or self._stopped.is_set():
+                raise InputStopped("input stopped")
+            self.controller.execute(action, arguments)
+        except InputStopped:
+            return {"ok": False, "decision": "stopped"}
+        return {"ok": True}
+
+    def _authorize_action(self, guardian, timeout, trust_seconds, session, speed, cancel,
+                          high_risk, non_destructive, x_arg, y_arg, describe):
+        if cancel.is_set() or self._stopped.is_set():
+            return {"ok": False, "decision": "stopped"}
         needs_confirm = high_risk or (guardian == "confirm" and not (non_destructive and trust_seconds > 0))
         if needs_confirm:
             # A trust window only covers low-risk actions in this generation.
@@ -246,7 +316,7 @@ class CompanionServer(ThreadingHTTPServer):
                 integer(x, "x")
                 integer(y, "y")
                 check = self.guardian.check
-                summary = _action_summary(method, arguments, x, y)
+                summary = describe(x, y)
                 # Local approval itself is physical input. Suspend takeover
                 # detection while reviewing; global Double-Esc remains armed.
                 with self._stop_lock:
@@ -295,17 +365,110 @@ class CompanionServer(ThreadingHTTPServer):
             integer(y_arg, "y")
             self.overlay.move(x_arg, y_arg, speed=speed)
 
-        try:
+        return None
+
+    def element_action(self, method, arguments=None, guardian="confirm", timeout=30,
+                       trust_seconds=0, session=None, speed=None, command_id=None,
+                       expected_generation=None, expected_observation=None):
+        _validate_action_policy(guardian, timeout, trust_seconds, session)
+        return self._schedule(session or "", lambda cancel: self._element_action(
+            method, arguments, guardian, timeout, trust_seconds, session or "", speed,
+            cancel=cancel, expected_observation=expected_observation), command_id,
+            expected_generation, {"ok": False, "decision": "stopped"})
+
+    def _element_action(self, method, arguments=None, guardian="confirm", timeout=30,
+                        trust_seconds=0, session="", speed=None, *, cancel,
+                        expected_observation=None):
+        if method not in ("focus", "invoke", "set_value"):
+            raise ValueError("unknown element action method")
+        if not isinstance(arguments, dict) or arguments.keys() - {"element_id", "selector", "value"}:
+            raise ValueError("arguments must contain element_id or selector, and optional value")
+        if ("element_id" in arguments) == ("selector" in arguments):
+            raise ValueError("provide exactly one of element_id or selector")
+        element_id = arguments.get("element_id")
+        selector = arguments.get("selector")
+        if "element_id" in arguments and (not isinstance(element_id, str) or not element_id):
+            raise ValueError("element_id must be a nonempty string")
+        if "selector" in arguments and not isinstance(selector, dict):
+            raise ValueError("selector must be an object")
+        if method == "set_value" and not isinstance(arguments.get("value"), str):
+            raise ValueError("value must be a string")
+        cursor_duration(speed)
+
+        # Resolve before showing Guardian so reviewers see the actual target name.
+        # Capture and UIA registry updates share this lock, released during review.
+        with self._observe_lock:
+            if cancel.is_set():
+                return _element_error("stopped")
+            if not self._matches_observation(expected_observation):
+                return _element_error("stale_target")
+            observation = self._latest_observation()
+            observation_id = observation.observation_id if observation else None
+            if element_id is not None:
+                if observation is None or not any(e.id == element_id for e in observation.elements):
+                    return _element_error("stale_target")
+                selector = element_id
+            window = observation.window if observation else get_foreground_window()
+            if window is None:
+                return _element_error("stale_target" if observation and observation.uia_status == "stale_target"
+                                      else "uia_unavailable")
+            if not self.uia.window_is_current(window):
+                return _element_error("stale_target")
+            registry_id = observation_id
+            if observation is None or observation.uia_status == "disabled":
+                collected = self.uia.observe(window)
+                if collected.status != "ok":
+                    return _element_error(collected.status)
+                registry_id = None
+            elif observation.uia_status != "ok":
+                return _element_error(observation.uia_status)
+            resolved = self.uia.resolve(window, selector, expected_observation=registry_id, cancel=cancel)
+            if resolved.status != "ok":
+                return _element_error(resolved.status)
+            element = resolved.elements[0]
+
+        x, y, width, height = element.rect_px
+        center = x + width // 2, y + height // 2
+        refusal = self._authorize_action(
+            guardian, timeout, trust_seconds, session, speed, cancel,
+            _is_high_risk_element(method, element.name), method == "focus", *center,
+            lambda x, y: f"{method.replace('_', ' ').capitalize()} {element.name or element.role} ({x}, {y})")
+        if refusal is not None:
+            return refusal
+
+        # An observation or a changing provider may invalidate the approved target.
+        with self._observe_lock:
             if cancel.is_set() or self._stopped.is_set():
-                raise InputStopped("input stopped")
-            self.controller.execute(action, arguments)
-        except InputStopped:
-            return {"ok": False, "decision": "stopped"}
-        return {"ok": True}
+                return _element_error("stopped")
+            if self._latest_observation() is not observation:
+                return _element_error("stale_target")
+            options = {"expected_element": element, "cancel": cancel, "simulate": self._simulate_uia}
+            if method == "set_value":
+                options["value"] = arguments["value"]
+            result = getattr(self.uia, method)(window, selector, **options)
+            if result.status == "ok":
+                return {"ok": True, "backend": "uia"}
+            if method != "invoke" or result.status != "fallback" or result.fallback_point is None:
+                return _element_error("unsupported_pattern" if result.status == "fallback" else result.status)
+            cx, cy = result.fallback_point
+            wx, wy, ww, wh = window.bounds_px
+            if not (x <= cx < x + width and y <= cy < y + height and
+                    wx <= cx < wx + ww and wy <= cy < wy + wh):
+                return _element_error("stale_target")
+            self.overlay.move(cx, cy, speed=speed)
+            if not self.uia.window_is_current(window, point=(cx, cy)):
+                return _element_error("stale_target")
+            try:
+                if cancel.is_set() or self._stopped.is_set():
+                    raise InputStopped("input stopped")
+                self.controller.execute(self.controller.click, {"button": "left", "x": cx, "y": cy})
+            except InputStopped:
+                return _element_error("stopped")
+            return {"ok": True, "backend": "fallback_click"}
 
     def batch(self, commands, guardian="confirm", timeout=30, trust_seconds=0,
               session=None, cursor_speed="fast", observe_after=False,
-              command_id=None, expected_generation=None):
+              command_id=None, expected_generation=None, expected_observation=None):
         """Execute ordered local commands with the same Guardian policy as /action."""
         if not isinstance(commands, list):
             raise ValueError("commands must be a list")
@@ -322,15 +485,18 @@ class CompanionServer(ThreadingHTTPServer):
 
         return self._schedule(session or "", lambda cancel: self._batch(
             commands, guardian, timeout, trust_seconds, session or "", cursor_speed,
-            observation_options, cancel), command_id, expected_generation,
+            observation_options, cancel, expected_observation), command_id, expected_generation,
             {"ok": False, "decision": "stopped", "completed": 0, "total": len(commands)})
 
     def _batch(self, commands, guardian, timeout, trust_seconds, session, cursor_speed,
-               observation_options, cancel):
+               observation_options, cancel, expected_observation):
         completed = 0
         total = len(commands)
         success = False
+        steps = []
         try:
+            if not self._matches_observation(expected_observation):
+                return {**_element_error("stale_target"), "completed": completed, "total": total}
             for command in commands:
                 if cancel.is_set() or self._stopped.is_set():
                     raise InputStopped("input stopped")
@@ -338,13 +504,21 @@ class CompanionServer(ThreadingHTTPServer):
                     raise ValueError("each command must be an object")
                 kind = command.get("kind")
                 arguments = {key: value for key, value in command.items() if key != "kind"}
-                if kind == "action":
+                if kind in ("action", "element_action"):
                     arguments.setdefault("speed", cursor_speed)
-                    result = self._action(guardian=guardian, timeout=timeout,
-                                          trust_seconds=trust_seconds, session=session,
-                                          cancel=cancel, **arguments)
+                    if kind == "element_action":
+                        result = self._element_action(guardian=guardian, timeout=timeout,
+                                                      trust_seconds=trust_seconds, session=session,
+                                                      cancel=cancel, expected_observation=expected_observation,
+                                                      **arguments)
+                        steps.append({"index": completed, **result})
+                    else:
+                        result = self._action(guardian=guardian, timeout=timeout,
+                                              trust_seconds=trust_seconds, session=session,
+                                              cancel=cancel, **arguments)
                     if not result["ok"]:
-                        return {**result, "completed": completed, "total": total}
+                        return {**result, "completed": completed, "total": total,
+                                **({"steps": steps} if steps else {})}
                 elif kind == "wait":
                     ms = integer(arguments.get("ms"), "ms")
                     number(ms, "ms", 0, 2147483647)
@@ -365,6 +539,8 @@ class CompanionServer(ThreadingHTTPServer):
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
             result = {"ok": True, "completed": completed, "total": total}
+            if steps:
+                result.update(backend=steps[-1]["backend"], steps=steps)
             if observation_options is not None:
                 result["observation"] = wait_for_frame(_stop_event=self._stopped,
                                                        **observation_options)
@@ -392,6 +568,8 @@ class CompanionServer(ThreadingHTTPServer):
     def _cancel_actions(self, pill):
         self._stopped.set()
         self.monitor.end_execution()
+        with self._observations_lock:
+            self._observations.clear()
         with self._trust_lock:
             self._trust.clear()
         self.controller.request_stop()
@@ -440,6 +618,8 @@ class CompanionServer(ThreadingHTTPServer):
             self._stopped.clear()
             self.clear_trust()
             generation = self.authority.resume()
+            with self._observations_lock:
+                self._observations.clear()
             self.overlay.set_pill("Ready", True, True)
             return {"ok": True, "generation": generation, "state": self.authority.state}
 
@@ -454,15 +634,30 @@ class CompanionServer(ThreadingHTTPServer):
                     self.shutdown_event.set()
         finally:
             try:
-                self.hooks.stop()
+                self._close_observation()
             finally:
-                self.shutdown()
+                try:
+                    self.hooks.stop()
+                finally:
+                    self.shutdown()
+
+    def _close_observation(self):
+        try:
+            if hasattr(self, "observation"):
+                self.observation.close()
+        finally:
+            # ObservationService does not own an injected worker.
+            if hasattr(self, "uia"):
+                self.uia.close()
 
     def server_close(self):
         try:
-            self.hooks.stop()
+            self._close_observation()
         finally:
-            super().server_close()
+            try:
+                self.hooks.stop()
+            finally:
+                super().server_close()
 
 
 class CompanionHandler(BaseHTTPRequestHandler):
@@ -535,8 +730,12 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return 200, server.status()
         if self.path == "/capture":
             return 200, {"ok": True, **capture(**body)}
+        if self.path == "/observe":
+            return 200, server.observe(**body)
         if self.path == "/action":
             return 200, server.action(**body)
+        if self.path == "/element_action":
+            return 200, server.element_action(**body)
         if self.path == "/batch":
             return 200, server.batch(**body)
         if self.path == "/voice/start":

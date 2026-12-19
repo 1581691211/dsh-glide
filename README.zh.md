@@ -51,9 +51,9 @@ flowchart LR
 
 在 DSH 输入框左侧点击 **Glide 桌面** 胶囊开启本会话权限后，模型即可调用 4 个精简工具：
 
-1. **`glide_observe`**：DPI 感知全屏/区域截屏，默认开启防 Token 膨胀策略（`jpeg` 质量 `82`、最长边上限 `maxDimension: 1280`），返回真实生效的 `scale` 与原始物理尺寸 `source`，纯文本模型自动附带结构化 `noticeReason` 降级原因。
+1. **`glide_observe`**：DPI 感知全屏/前台窗口截屏（默认 `jpeg` 质量 `82`、最长边 `1280`）+ 零依赖 **Windows UIA COM MTA 语义扫描**（默认 `uia: true`），返回 `observation_id`、`window` 身份、`frame`（`scale_x`/`scale_y`）及交互元素清单（`@obsN:eM`，自动屏蔽密码明文）。
 2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字（`text X,Y` 使用**左上角 `nw` 锚点**，字高约 24px；若想贴在矩形框正上方请用 `框顶 Y - 28`）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
-3. **`glide_control`**：通过单次本地 `POST /batch` 流水线极速执行紧凑 **Glide DSL** 指令（支持 `move X,Y [instant|fast|normal|slow]`），默认受 **Guardian 两阶段确认**与会话信任窗口保护。传入 `observeAfter: true`（或在胶囊下拉面板开启「动作后回图」）可在批尾经 **DisplayFrameFence** 画面稳定后直接附带结果截图返回，大模型往返回合直接砍半。
+3. **`glide_control`**：单写者本地 `POST /batch` 流水线（带 `command_id` 幂等与 `generation` 防漂移）。优先支持 UIA 语义指令（`invoke @obsN:eM`、`focus`、`set_value field="..." value="..."`，无 pattern 时自动安全回退坐标点击），同时完全兼容坐标 DSL。默认 5 分钟信任窗口下 `move`/`scroll`/`focus`/`selection copy` 零弹窗；删除/支付/提交等高风险操作始终独立本地确认。传入 `observeAfter: true` 可同回合带回稳定结果截图。
 4. **`glide_session`**：查询伴随服务健康状态、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
 
 ---
@@ -143,8 +143,9 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 - [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认与信任窗口、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
 - [x] **Phase 2**：Skydive 级逐像素 Alpha 视觉引擎（极简协作光标、磨砂玻璃胶囊与 Guardian 浮卡）+ Win32 原生录音与可插拔离线/云端语音转写回填
-- [x] **Phase 3（v0.3.0 极速引擎）**：常驻 Win32 GDI 复帧极速截屏 + `DisplayFrameFence` 画面稳定与 `changed_bbox` 检测、单次 HTTP `/batch` 本地流水线 + `move [SPEED]`、`observeAfter` 单回合操作回图、语音边录边预抓屏直发
-- [ ] **Phase 4**：可选 Gemini Live 全双工实时流模式、Windows UIA 混合控件精确定位、全局双击 `Esc` 急停与通用 MCP Server 入口
+- [x] **Phase 3（v0.3.0–v0.3.1 极速与权限内核）**：常驻 Win32 GDI 复帧截屏 + `DisplayFrameFence`、单次 `/batch` 流水线、单写者 `ActionScheduler` + `generation`/`command_id` 幂等、全局双击 `Esc` 急停、物理鼠标接管暂停与本地输入源校验
+- [x] **Phase 4A（v0.4.0 语义定位）**：`WindowIdentity`、64 MiB `FrameStore`、零依赖 `ctypes` COM MTA `UIAWorker`、语义 DSL（`invoke`/`focus`/`set_value`）、密码屏蔽与高风险目标独立确认
+- [ ] **Phase 4B（v0.4.1–v0.6.0）**：条件化 Batch（`wait_for`/`assert`）、WGC 私密窗口捕获与本地 OCR、DSH 内可选 Gemini Live 实时语音模式
 
 ## 开源协议
 

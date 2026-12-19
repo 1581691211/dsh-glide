@@ -6,10 +6,13 @@ Run with:
 """
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import platform
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,7 +23,10 @@ if str(ROOT) not in sys.path:
 from companion.capture import _FastScreenGrabber, capture, desktop_bounds, enable_dpi_awareness
 from companion.executor import InputController
 from companion.hooks import PhysicalInputMonitor
+from companion.layered import _bind
+from companion.observation import get_window_identity
 from companion.session import SessionAuthority
+from companion.uia import UIAWorker
 
 
 def _pct(samples, p):
@@ -94,6 +100,9 @@ def run_benchmark(iterations=20):
         cancel_latencies.append((revoked_at["t"] - start) * 1000)
         release_latencies.append((released_at["t"] - start) * 1000)
 
+    # 4. Live Windows UIA benchmark against a local native fixture window (100 grounding checks)
+    uia_bench = _bench_uia_fixture(iterations=max(iterations, 20), grounding_trials=100)
+
     return {
         "env": {
             "platform": platform.platform(),
@@ -106,7 +115,99 @@ def run_benchmark(iterations=20):
         "capture_jpeg_1280": {**_summary(full_cap), "b64_bytes": last_bytes},
         "double_esc_to_revoke": _summary(cancel_latencies),
         "double_esc_to_release_all_dry_run": _summary(release_latencies),
+        "uia_fixture": uia_bench,
     }
+
+
+def _bench_uia_fixture(iterations=20, grounding_trials=100):
+    import subprocess
+
+    fixture_code = (
+        "import ctypes, sys, tkinter as tk\n"
+        "from ctypes import wintypes\n"
+        "u = ctypes.WinDLL('user32', use_last_error=True)\n"
+        "u.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]\n"
+        "u.GetAncestor.restype = wintypes.HWND\n"
+        "u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, "
+        "ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p]\n"
+        "u.CreateWindowExW.restype = wintypes.HWND\n"
+        "root = tk.Tk()\n"
+        "root.title('Glide UIA Bench')\n"
+        "root.geometry('420x220+40+40')\n"
+        "root.update()\n"
+        "hwnd = u.GetAncestor(root.winfo_id(), 2)\n"
+        "u.CreateWindowExW(0, 'BUTTON', 'Save Report', 0x50010000, 12, 12, 130, 34, hwnd, 101, None, None)\n"
+        "u.CreateWindowExW(0, 'BUTTON', '保存设置', 0x50010000, 160, 12, 130, 34, hwnd, 102, None, None)\n"
+        "u.CreateWindowExW(0, 'EDIT', '', 0x50810080, 12, 64, 280, 32, hwnd, 103, None, None)\n"
+        "root.update()\n"
+        "print(hwnd, flush=True)\n"
+        "import threading\n"
+        "def wait_close():\n"
+        "    sys.stdin.readline()\n"
+        "    root.after(0, root.destroy)\n"
+        "threading.Thread(target=wait_close, daemon=True).start()\n"
+        "root.mainloop()\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", fixture_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        hwnd_line = proc.stdout.readline().strip()
+        if not hwnd_line:
+            return {"status": "fixture_unavailable"}
+        hwnd = int(hwnd_line)
+        window = get_window_identity(hwnd)
+        if window is None:
+            return {"status": "fixture_unavailable"}
+        scan_ms = []
+        hits = 0
+        with UIAWorker(timeout=2.0) as worker:
+            first = worker.observe(window)
+            if first.status != "ok":
+                return {"status": first.status}
+            for _ in range(iterations):
+                s = time.perf_counter()
+                worker.observe(window)
+                scan_ms.append((time.perf_counter() - s) * 1000)
+            targets = [
+                {"role": "button", "name": "Save Report"},
+                {"role": "button", "name": "保存设置"},
+                {"role": "edit", "automation_id": "103"},
+            ]
+            for i in range(grounding_trials):
+                sel = targets[i % len(targets)]
+                res = worker.observe(window)
+                matched = [e for e in res.elements if all(getattr(e, k) == v for k, v in sel.items())]
+                if len(matched) == 1:
+                    hits += 1
+        return {
+            "status": "ok",
+            "scan": _summary(scan_ms),
+            "grounding_trials": grounding_trials,
+            "grounding_hits": hits,
+            "hit_rate_pct": round(hits / grounding_trials * 100, 2),
+        }
+    finally:
+        try:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.write("quit\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 def main():
@@ -124,6 +225,11 @@ def main():
     print(f"Capture+JPEG 1280px: P50={data['capture_jpeg_1280']['p50_ms']} ms  P95={data['capture_jpeg_1280']['p95_ms']} ms  ({data['capture_jpeg_1280']['b64_bytes']} b64 B)")
     print(f"Double-Esc -> revoke:      P50={data['double_esc_to_revoke']['p50_ms']} ms  P95={data['double_esc_to_revoke']['p95_ms']} ms")
     print(f"Double-Esc -> release_all: P50={data['double_esc_to_release_all_dry_run']['p50_ms']} ms  P95={data['double_esc_to_release_all_dry_run']['p95_ms']} ms")
+    uia = data.get("uia_fixture") or {}
+    if uia.get("status") == "ok":
+        print(f"UIA native fixture scan:   P50={uia['scan']['p50_ms']} ms  P95={uia['scan']['p95_ms']} ms  | Hit rate={uia['grounding_hits']}/{uia['grounding_trials']} ({uia['hit_rate_pct']}%)")
+    else:
+        print(f"UIA native fixture:        {uia.get('status')}")
     return 0
 
 

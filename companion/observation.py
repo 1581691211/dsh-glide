@@ -209,6 +209,20 @@ class EncodedFrame:
                 "scale_y": self.transform.scale_y}
 
 
+def _encoding_options(scale=1.0, format="png", quality=90, max_dimension=None, grid=False):
+    scale = capture.number(scale, "scale", .25, 1.0)
+    if not isinstance(format, str) or format.lower() not in ("png", "jpeg", "jpg"):
+        raise ValueError("format must be png or jpeg")
+    format = "jpeg" if format.lower() in ("jpeg", "jpg") else "png"
+    capture.number(capture.integer(quality, "quality"), "quality", 1, 100)
+    if max_dimension is not None:
+        capture.number(capture.integer(max_dimension, "max_dimension"), "max_dimension", 64, 8192)
+    spacing = 100 if grid is True else None if grid is False else capture.integer(grid, "grid")
+    if spacing is not None and spacing < 1:
+        raise ValueError("grid spacing must be positive")
+    return scale, format, spacing
+
+
 class FrameStore:
     """FIFO ring across scopes, bounded by raw and cached encoded byte sizes."""
 
@@ -275,18 +289,10 @@ class FrameStore:
             return next((frame for frame in reversed(self._frames.values()) if frame.key == key), None)
 
     def encode(self, frame, *, scale=1.0, format="png", quality=90, max_dimension=None, grid=False):
-        scale = capture.number(scale, "scale", .25, 1.0)
-        if not isinstance(format, str) or format.lower() not in ("png", "jpeg", "jpg"):
-            raise ValueError("format must be png or jpeg")
-        format = "jpeg" if format.lower() in ("jpeg", "jpg") else "png"
-        capture.number(capture.integer(quality, "quality"), "quality", 1, 100)
+        scale, format, spacing = _encoding_options(scale, format, quality, max_dimension, grid)
         if max_dimension is not None:
-            capture.number(capture.integer(max_dimension, "max_dimension"), "max_dimension", 64, 8192)
             scale = min(scale, max_dimension / max(frame.region[2:]))
         size = tuple(max(1, round(n * scale)) for n in frame.region[2:])
-        spacing = 100 if grid is True else None if grid is False else capture.integer(grid, "grid")
-        if spacing is not None and spacing < 1:
-            raise ValueError("grid spacing must be positive")
         key = size, scale, format, quality if format == "jpeg" else None, spacing
         with self._lock:
             cache = self._encoded.get(frame.frame_id) if self.get(frame.frame_id) is frame else None
@@ -343,15 +349,19 @@ class ObservationService:
             self.uia.close()
 
     def observe(self, *, generation=0, hwnd=None, scope="active_window", region=None,
-                element_limit=80, **encoding):
+                element_limit=80, uia=True, **encoding):
+        if type(uia) is not bool:
+            raise ValueError("uia must be a boolean")
+        capture.number(capture.integer(element_limit, "element_limit"), "element_limit", 1, 2147483647)
+        _encoding_options(**encoding)
+        if scope not in ("desktop", "active_window"):
+            raise ValueError("unsupported capture scope")
         with self._lock:
             revision = self.frame_store.next_scene_revision()
             observation_id = f"obs{revision}"
             foreground = self._foreground()
             window = foreground if hwnd is None else self._identity(hwnd)
             desktop = tuple(self._desktop())
-            if scope not in ("desktop", "active_window"):
-                raise ValueError("unsupported capture scope")
             if region is None:
                 region = window.bounds_px if window and scope == "active_window" else desktop
             region = _intersection(capture.parse_region(region), desktop)
@@ -363,7 +373,7 @@ class ObservationService:
                         (window is None or self._identity(window.hwnd) == window))
 
             ticket = self.uia.begin_observe(window, element_limit=element_limit,
-                                            observation_id=observation_id, region=region) if window else None
+                                            observation_id=observation_id, region=region) if uia and window else None
             try:
                 image = self._grab(region)
                 capture_stable = stable()
@@ -375,7 +385,10 @@ class ObservationService:
                                        region=region, topology=desktop, scene_revision=revision)
             frame = self.frame_store.encode(raw, **encoding)
             if not capture_stable or not stable():
-                self.uia.invalidate(observation_id)
-                return Observation(observation_id, revision, generation, None, frame, "stale_target", ())
+                if uia:
+                    self.uia.invalidate(observation_id)
+                return Observation(observation_id, revision, generation, None, frame,
+                                   "stale_target" if uia else "disabled", ())
             return Observation(observation_id, revision, generation, window, frame,
-                               result.status if result else "unavailable", result.elements if result else ())
+                               result.status if result else "unavailable" if uia else "disabled",
+                               result.elements if result else ())

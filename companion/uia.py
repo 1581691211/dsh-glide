@@ -9,7 +9,8 @@ import threading
 import time
 import uuid
 
-from .observation import get_foreground_window, get_window_identity, is_glide_overlay, _intersection
+from .observation import (get_foreground_window, get_window_identity, is_glide_overlay,
+                          _intersection, _physical_coordinates)
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,10 @@ class _StaleTarget(Exception):
 
 
 class _Expired(Exception):
+    pass
+
+
+class _Cancelled(Exception):
     pass
 
 
@@ -118,6 +123,8 @@ class UIAWorker:
                     result = UIAResult("stale_target")
                 except _Expired:
                     result = UIAResult("degraded")
+                except _Cancelled:
+                    result = UIAResult("stopped")
                 except Exception:
                     # A provider failure may have happened after a side effect. Do not retry.
                     result = UIAResult("degraded")
@@ -266,7 +273,23 @@ class UIAWorker:
     def _matches(element, selector):
         return all(getattr(element, field) == value for field, value in selector.items())
 
-    def _action(self, action, window, selector, value=None):
+    def window_is_current(self, window, point=None):
+        if self._identity(window.hwnd) != window or self._foreground() != window:
+            return False
+        if point is None or not isinstance(self._backend, _WindowsBackend):
+            return True
+        # A provider's clickable point can be covered by another top-level window.
+        # Check the actual Win32 hit target before falling back to physical input.
+        from .layered import _bind
+        user = ctypes.WinDLL("user32")
+        hit_test = _bind(user, "WindowFromPoint", wintypes.HWND, wintypes.POINT)
+        get_root = _bind(user, "GetAncestor", wintypes.HWND, wintypes.HWND, wintypes.UINT)
+        with _physical_coordinates():
+            hwnd = hit_test(wintypes.POINT(*point))
+            return bool(hwnd and get_root(hwnd, 2) == window.hwnd)  # GA_ROOT
+
+    def _action(self, action, window, selector, value=None, *, expected_observation=None,
+                expected_element=None, cancel=None, simulate=False):
         if isinstance(selector, str):
             selector = {"id": selector}
         elif isinstance(selector, ElementSnapshot):
@@ -281,16 +304,27 @@ class UIAWorker:
         def perform(request):
             with self._lock:
                 registry = self._registry
-            if registry is None or registry[1] != window:
+            if (registry is None or registry[1] != window or
+                    expected_observation is not None and registry[0] != expected_observation):
                 raise _StaleTarget
             _, _, foreground, elements = registry
-            self._guard(request, window, foreground)
+
+            def guard():
+                if cancel is not None and cancel.is_set():
+                    raise _Cancelled
+                self._guard(request, window, foreground)
+                if cancel is not None and cancel.is_set():
+                    raise _Cancelled
+
+            guard()
             previous = [element for element in elements if self._matches(element, selector)]
             if len(previous) > 1:
                 return UIAResult("ambiguous_target")
             if not previous:
                 raise _StaleTarget
             expected = previous[0]
+            if expected_element is not None and expected != expected_element:
+                raise _StaleTarget
             # IDs are observation-local. Resolve against fresh runtime IDs, and check
             # semantic selectors against the whole bounded window to detect duplicates.
             current_selector = {key: val for key, val in selector.items() if key != "id"}
@@ -311,7 +345,9 @@ class UIAWorker:
             if (current is None or not current.enabled or not expected.runtime_id or
                     replace(current, id=expected.id) != expected):
                 raise _StaleTarget
-            self._guard(request, window, foreground)
+            guard()
+            if action == "resolve":
+                return UIAResult("ok", (expected,))
             pattern = None
             if action == "invoke":
                 pattern = next((p for p in ("invoke", "toggle", "selection_item", "expand_collapse")
@@ -320,22 +356,26 @@ class UIAWorker:
                 if "value" not in current.patterns:
                     return UIAResult("unsupported_pattern")
                 pattern = "value"
+            if simulate:
+                return UIAResult("ok")
             # Native backend checks the guard again after acquiring a pattern/clickable point.
-            return self._backend.perform(handle, action, pattern, value,
-                                         lambda: self._guard(request, window, foreground))
+            return self._backend.perform(handle, action, pattern, value, guard)
 
         return self.finish(self._submit(perform))
 
-    def focus(self, window, selector):
-        return self._action("focus", window, selector)
+    def resolve(self, window, selector, **options):
+        return self._action("resolve", window, selector, **options)
 
-    def invoke(self, window, selector):
-        return self._action("invoke", window, selector)
+    def focus(self, window, selector, **options):
+        return self._action("focus", window, selector, **options)
 
-    def set_value(self, window, selector, value):
+    def invoke(self, window, selector, **options):
+        return self._action("invoke", window, selector, **options)
+
+    def set_value(self, window, selector, value, **options):
         if not isinstance(value, str):
             raise ValueError("value must be a string")
-        return self._action("set_value", window, selector, value)
+        return self._action("set_value", window, selector, value, **options)
 
 
 # COM ABI from UIAutomationCore.dll's embedded type library. Only the explicit
@@ -545,7 +585,7 @@ class _WindowsBackend:
             element.call(84, (ctypes.POINTER(wintypes.POINT), ctypes.POINTER(_BOOL)),
                          ctypes.byref(point), ctypes.byref(got))
             guard()
-            return UIAResult("unsupported_pattern", fallback_point=(point.x, point.y) if got.value else None)
+            return UIAResult("fallback", fallback_point=(point.x, point.y)) if got.value else UIAResult("unsupported_pattern")
         pattern_id, _, iid = _PATTERNS[pattern]
         interface = element.interface(14, (_INT, ctypes.POINTER(_GUID)), pattern_id, ctypes.byref(_GUID(iid)))
         if interface is None:

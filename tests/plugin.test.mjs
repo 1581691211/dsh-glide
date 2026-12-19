@@ -364,3 +364,24 @@ test('glide_control observeAfter attaches DisplayFrameFence screenshot in one tu
   assert.equal(prompted[0].content.length, 2)
   assert.equal(prompted[0].content[1].type, 'image')
 })
+
+test('glide_observe returns structured observation_id & UIA metadata and glide_control rejects stale expectedObservation', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { enabled: true, guardian: 'auto', companion })
+
+  const obs = await host.call('observe', { scale: 0.25, uia: true, elementLimit: 20 })
+  assert.equal(obs.ok, true)
+  assert.match(obs.observation_id, /^obs\d+$/)
+  assert.equal(typeof obs.scene_revision, 'number')
+  assert.equal(typeof obs.uia_status, 'string')
+  assert(Array.isArray(obs.elements))
+  assert(obs.frame && typeof obs.frame.scale_x === 'number' && typeof obs.frame.scale_y === 'number')
+
+  const stale = await host.call('control', {
+    commands: 'focus @obs9999:e01',
+    expectedObservation: 'obs9999',
+  })
+  assert.equal(stale.ok, false)
+  assert.match(String(stale.reason ?? stale.error ?? ''), /stale|observation/i)
+})

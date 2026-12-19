@@ -51,9 +51,9 @@ flowchart LR
 
 Once enabled for the current session via the **Glide** pill in the DSH composer:
 
-1. **`glide_observe`** — DPI-aware full-screen or region capture with token-safe defaults (`jpeg` quality `82`, `maxDimension: 1280`), optional `scale` (`0.25–1.0`), coordinate grid overlay, effective `scale` + `source` dimensions, and structured `noticeReason` fallback for text-only models.
+1. **`glide_observe`** — DPI-aware desktop or active-window capture (`jpeg` quality `82`, `maxDimension: 1280`) paired with a zero-dependency **Windows UIA COM MTA worker** (`uia: true` by default). Returns `observation_id`, `window` identity, `frame` (`scale_x`/`scale_y`), interactive `elements` (`@obsN:eM`, password fields redacted), and structured `noticeReason` fallback for text-only models.
 2. **`glide_annotate`** — Draw non-blocking highlight boxes, text callouts (`text X,Y` uses **top-left / `nw` anchor**, ~24px tall — place labels above a box with `Y - 28`), glide the virtual cursor, or clear the transparent overlay without emitting any real mouse/keyboard input.
-3. **`glide_control`** — Execute compact **Glide DSL** commands (including `move X,Y [instant|fast|normal|slow]`) in a single local `POST /batch` pipeline protected by **Guardian** (`confirm` + session trust window, or `auto`). Pass `observeAfter: true` (or enable **Auto-Observe** in the composer popover) to wait for screen settle via **DisplayFrameFence** and attach the post-action screenshot in the same turn — halving LLM round-trips.
+3. **`glide_control`** — Single-writer local `POST /batch` pipeline with idempotent `command_id` & `generation` safety. Supports semantic UIA commands (`invoke @obsN:eM`, `focus`, `set_value field="..." value="..."`, with automatic `fallback_click` when a control lacks a UIA pattern) alongside coordinate DSL (`move X,Y [instant|fast|normal|slow]`, `click`, `scroll`, `type`, `hotkey`, `selection`). Navigation/read actions (`move`, `scroll`, `focus`, `selection copy`) run confirm-free under the default 5-minute trust window; destructive actions always require independent local Guardian approval. Pass `observeAfter: true` to attach a settled screenshot via **DisplayFrameFence** in the same turn.
 4. **`glide_session`** — Inspect companion status, update the floating `TaskPill` banner, trigger emergency `stop`, or `resume` after a stop.
 
 ---
@@ -144,8 +144,9 @@ Click the **microphone** button next to the **Glide** pill in the DSH composer t
 
 - [x] **Phase 1**: Transparent Win32 click-through overlay, virtual cursor, TaskPill, Guardian two-phase confirmation + session trust window, `InputGuard` `SendInput`, DSH Cordis plugin & composer pill
 - [x] **Phase 2**: Skydive-grade per-pixel alpha Win32 visual engine (minimal collaborative cursor, frosted glass TaskPill & Guardian cards) + pluggable Win32 voice capture & STT composer injection
-- [x] **Phase 3 (v0.3.0 Speed Engine)**: Reusable Win32 GDI fast capture + `DisplayFrameFence` settle & `changed_bbox`, single-HTTP `/batch` local pipeline + `move [SPEED]`, `observeAfter` one-turn action+screenshot, and voice pre-capture direct send
-- [ ] **Phase 4**: Optional Gemini Live full-duplex WebSocket mode, Windows UIA hybrid element grounding, global double-Esc kill switch, and universal MCP server wrapper
+- [x] **Phase 3 (v0.3.0–v0.3.1 Speed & Authority)**: Reusable Win32 GDI fast capture + `DisplayFrameFence`, single-HTTP `/batch` pipeline, single-writer `ActionScheduler` + `generation`/`command_id` idempotency, global double-Esc stop, physical takeover pause & local-only Guardian input verification
+- [x] **Phase 4A (v0.4.0 Semantic Grounding)**: `WindowIdentity`, 64 MiB `FrameStore`, zero-dependency `ctypes` COM MTA `UIAWorker`, semantic DSL (`invoke`/`focus`/`set_value`), password redaction & high-risk target approval
+- [ ] **Phase 4B (v0.4.1–v0.6.0)**: Conditional batch (`wait_for` / `assert`), WGC window privacy mode + local OCR, and optional in-DSH Gemini Live full-duplex voice mode
 
 ## License
 
