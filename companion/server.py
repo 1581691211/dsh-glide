@@ -1,0 +1,199 @@
+"""Loopback HTTP API for the desktop companion."""
+
+import hmac
+import inspect
+import json
+import os
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import __version__
+from .capture import capture, integer, number
+from .executor import InputController, InputStopped
+from .overlay import Guardian, GuardianBusy, Overlay
+
+
+ACTION_METHODS = frozenset({
+    "move", "down", "up", "click", "double_click", "scroll", "type_text",
+    "hotkey", "selection",
+})
+
+
+class CompanionServer(ThreadingHTTPServer):
+    """Own a companion session. Construct on the main thread for Tk."""
+
+    daemon_threads = False
+
+    def __init__(self, host="127.0.0.1", port=0, token=None, *, headless=False,
+                 dry_run=False):
+        if host != "127.0.0.1":
+            raise ValueError("the companion must bind to 127.0.0.1")
+        if token is None:
+            token = secrets.token_hex(32)
+        if not isinstance(token, str) or not token or any(
+                not 33 <= ord(character) <= 126 for character in token):
+            raise ValueError("token must be nonempty printable ASCII without spaces")
+        self.token = token
+        self.headless = headless
+        self.dry_run = dry_run
+        self.shutdown_event = threading.Event()
+        self._stopped = threading.Event()
+        self._stop_lock = threading.RLock()
+        super().__init__((host, port), CompanionHandler)
+        try:
+            self.controller = InputController(dry_run=dry_run)
+            self.overlay = Overlay(headless=headless, on_stop=self.stop_actions)
+            self.guardian = Guardian(overlay=self.overlay)
+        except Exception:
+            self.server_close()
+            raise
+
+    @property
+    def port(self):
+        return self.server_address[1]
+
+    def health(self):
+        return {"ok": True, "pid": os.getpid(), "version": __version__,
+                "dry_run": self.dry_run, "headless": self.headless}
+
+    def action(self, method, arguments=None, guardian="confirm", timeout=30):
+        if not isinstance(method, str) or method not in ACTION_METHODS:
+            raise ValueError("unknown action method")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be an object")
+        if guardian not in ("confirm", "auto"):
+            raise ValueError("guardian must be confirm or auto")
+        number(timeout, "timeout", 0, 300)
+        action = getattr(self.controller, method)
+        inspect.signature(action).bind(**arguments)
+
+        if self._stopped.is_set():
+            return {"ok": False, "decision": "stopped"}
+        if guardian == "confirm":
+            x, y = arguments.get("x"), arguments.get("y")
+            if x is None and y is None:
+                x, y = self.overlay.cursor or (0, 0)
+            integer(x, "x")
+            integer(y, "y")
+            decision = self.guardian.check(x, y, timeout)
+            if decision != "approved":
+                return {"ok": False, "decision": decision}
+
+        try:
+            if self._stopped.is_set():
+                raise InputStopped("input stopped")
+            self.controller.execute(action, arguments)
+        except InputStopped:
+            return {"ok": False, "decision": "stopped"}
+        return {"ok": True}
+
+    def stop_actions(self):
+        with self._stop_lock:
+            self._stopped.set()
+            self.controller.request_stop()
+            self.guardian.stop()
+            try:
+                self.controller.release_all()
+            finally:
+                self.overlay.clear()
+                self.overlay.set_pill("Stopped", True)
+
+    def request_shutdown(self):
+        """Shut down from a thread other than the serving thread."""
+        try:
+            self.stop_actions()
+        finally:
+            self.overlay.close()
+            self.shutdown_event.set()
+            self.shutdown()
+
+
+class CompanionHandler(BaseHTTPRequestHandler):
+    timeout = 10
+
+    def log_message(self, format, *args):
+        # The companion's stdout is reserved for the ready message.
+        pass
+
+    def _json(self, status, payload):
+        data = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        if status == 401:
+            self.send_header("WWW-Authenticate", "Bearer")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _authorized(self):
+        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+        return scheme.lower() == "bearer" and hmac.compare_digest(
+            token.encode("utf-8"), self.server.token.encode("utf-8"))
+
+    def _body(self):
+        if self.headers.get("Transfer-Encoding"):
+            raise ValueError("Transfer-Encoding is not supported")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length < 0:
+            raise ValueError("invalid Content-Length")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError("incomplete request body")
+        payload = json.loads(raw) if raw else {}
+        if not isinstance(payload, dict):
+            raise ValueError("request body must be a JSON object")
+        return payload
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._json(200, self.server.health())
+        else:
+            self._json(404, {"ok": False, "error": "unknown endpoint"})
+
+    def do_POST(self):
+        if not self._authorized():
+            self._json(401, {"ok": False, "error": "unauthorized"})
+            return
+
+        try:
+            body = self._body()
+            status, result = self._dispatch(body)
+        except GuardianBusy as exc:
+            status, result = 409, {"ok": False, "error": str(exc)}
+        except (TypeError, ValueError) as exc:
+            status, result = 400, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            status, result = 500, {"ok": False, "error": str(exc)}
+
+        self._json(status, result)
+
+    def _dispatch(self, body):
+        server = self.server
+        if self.path == "/capture":
+            return 200, {"ok": True, **capture(**body)}
+        if self.path == "/action":
+            return 200, server.action(**body)
+        if self.path == "/guardian/decision":
+            decision = body.get("decision")
+            if decision not in ("approve", "cancel"):
+                raise ValueError("decision must be approve or cancel")
+            if not getattr(server.guardian, decision)():
+                return 409, {"ok": False, "error": "no pending confirmation"}
+            return 200, {"ok": True}
+        callbacks = {
+            "/annotate": server.overlay.annotate,
+            "/annotate/clear": server.overlay.clear,
+            "/cursor/move": server.overlay.move,
+            "/pill": server.overlay.set_pill,
+            "/stop": server.stop_actions,
+        }
+        if self.path in callbacks:
+            callbacks[self.path](**body)
+            return 200, {"ok": True}
+        if self.path == "/shutdown":
+            server.request_shutdown()
+            return 200, {"ok": True}
+        return 404, {"ok": False, "error": "unknown endpoint"}
