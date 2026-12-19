@@ -49,8 +49,8 @@ flowchart LR
 
 在 DSH 输入框左侧点击 **Glide 桌面** 胶囊开启本会话权限后，模型即可调用 4 个精简工具：
 
-1. **`glide_observe`**：DPI 感知全屏/区域截屏，支持缩放（`0.25–1.0`）和可选坐标网格叠加。
-2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
+1. **`glide_observe`**：DPI 感知全屏/区域截屏，默认开启防 Token 膨胀策略（`jpeg` 质量 `82`、最长边上限 `maxDimension: 1280`），返回真实生效的 `scale` 与原始物理尺寸 `source`，纯文本模型自动附带结构化 `noticeReason` 降级原因。
+2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字（`text X,Y` 使用**左上角 `nw` 锚点**，字高约 24px；若想贴在矩形框正上方请用 `框顶 Y - 28`）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
 3. **`glide_control`**：执行紧凑的 **Glide DSL** 桌面操作指令，默认受 **Guardian 两阶段确认** 保护（可切换 `confirm` / `auto`）。
 4. **`glide_session`**：查询伴随服务健康状态、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
 

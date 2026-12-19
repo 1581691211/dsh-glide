@@ -221,9 +221,16 @@ test('glide_observe attaches inline image block for real Agent { id } via sessio
   const textResult = await host.call('observe', { scale: 0.25, format: 'jpeg', quality: 60 }, 'default-session')
   assert.equal(textResult.ok, true)
   assert.equal(textResult.attachment, undefined)
+  assert.equal(textResult.noticeReason, 'model-lacks-image-input')
   assert.match(textResult.imageNotice, /canonical result/)
+  const defaultCapped = await host.call('observe', {}, 'vision-session')
+  assert.equal(defaultCapped.ok, true)
+  assert.equal(defaultCapped.format, 'jpeg')
+  assert(Math.max(defaultCapped.width, defaultCapped.height) <= 1280)
+  assert(defaultCapped.source && defaultCapped.source.width > 0 && defaultCapped.source.height > 0)
   assert.deepEqual(resolvedCalls, [
     { provider: 'p-session', model: 'm-vision' },
     { provider: 'p-default', model: 'm-text-only' },
+    { provider: 'p-session', model: 'm-vision' },
   ])
 })

@@ -277,5 +277,17 @@ class CLITests(unittest.TestCase):
                     process.wait(timeout=5)
 
 
+class CaptureMaxDimensionTests(unittest.TestCase):
+    def test_max_dimension_downsamples_and_reports_effective_scale(self):
+        from companion.capture import capture
+        result = capture(scale=1.0, format="jpeg", quality=60, max_dimension=320)
+        self.assertLessEqual(max(result["width"], result["height"]), 320)
+        self.assertIn("source", result)
+        self.assertGreater(result["source"]["width"], 0)
+        self.assertLessEqual(result["scale"], 1.0)
+        with self.assertRaises(ValueError):
+            capture(max_dimension=16)
+
+
 if __name__ == "__main__":
     unittest.main()

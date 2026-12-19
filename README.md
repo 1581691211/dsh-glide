@@ -49,8 +49,8 @@ flowchart LR
 
 Once enabled for the current session via the **Glide** pill in the DSH composer:
 
-1. **`glide_observe`** — DPI-aware full-screen or region capture with scaling (`0.25–1.0`) and optional coordinate grid overlay.
-2. **`glide_annotate`** — Draw non-blocking highlight boxes, text callouts, glide the virtual cursor, or clear the transparent overlay without emitting any real mouse/keyboard input.
+1. **`glide_observe`** — DPI-aware full-screen or region capture with token-safe defaults (`jpeg` quality `82`, `maxDimension: 1280`), optional `scale` (`0.25–1.0`), coordinate grid overlay, effective `scale` + `source` dimensions, and structured `noticeReason` fallback for text-only models.
+2. **`glide_annotate`** — Draw non-blocking highlight boxes, text callouts (`text X,Y` uses **top-left / `nw` anchor**, ~24px tall — place labels above a box with `Y - 28`), glide the virtual cursor, or clear the transparent overlay without emitting any real mouse/keyboard input.
 3. **`glide_control`** — Execute compact **Glide DSL** commands protected by the **Guardian** two-phase confirmation state machine (`confirm` by default; `auto` optional).
 4. **`glide_session`** — Inspect companion status, update the floating `TaskPill` banner, trigger emergency `stop`, or `resume` after a stop.
 

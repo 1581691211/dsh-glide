@@ -78,13 +78,19 @@ def _draw_grid(image, x, y, width, height, spacing):
         draw.text((3, py + 3), str(coordinate), fill="white", stroke_width=1, stroke_fill="black")
 
 
-def capture(region=None, scale=1.0, grid=False, format="png", quality=90):
+def capture(region=None, scale=1.0, grid=False, format="png", quality=90, max_dimension=None):
     """Return a base64 image in ``data``, with its dimensions and byte hash.
 
     Regions are (x, y, width, height) in desktop pixels. Grid labels use
     desktop coordinates; a positive integer grid sets its pixel spacing.
+    When ``max_dimension`` is set, the image is downsampled further so its
+    longest side does not exceed ``max_dimension`` and the effective ``scale``
+    is reported in the result.
     """
     scale = number(scale, "scale", 0.25, 1.0)
+    if max_dimension is not None:
+        max_dimension = integer(max_dimension, "max_dimension")
+        number(max_dimension, "max_dimension", 64, 8192)
     if not isinstance(format, str) or format.lower() not in ("png", "jpeg", "jpg"):
         raise ValueError("format must be png or jpeg")
     format = "jpeg" if format.lower() in ("jpeg", "jpg") else "png"
@@ -112,7 +118,16 @@ def capture(region=None, scale=1.0, grid=False, format="png", quality=90):
     if image.size != (width, height):
         # Display topology can change between reading metrics and capturing.
         raise RuntimeError("desktop dimensions changed during capture")
-    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    effective_scale = scale
+    longest = max(width, height)
+    if max_dimension is not None and round(longest * effective_scale) > max_dimension:
+        effective_scale = min(effective_scale, max_dimension / longest)
+    target_w = max(1, round(width * effective_scale))
+    target_h = max(1, round(height * effective_scale))
+    if max_dimension is not None:
+        target_w = min(target_w, max_dimension)
+        target_h = min(target_h, max_dimension)
+    size = (target_w, target_h)
     if size != image.size:
         image = image.resize(size, Image.Resampling.LANCZOS)
     if spacing is not None:
@@ -126,7 +141,8 @@ def capture(region=None, scale=1.0, grid=False, format="png", quality=90):
         "format": format,
         "width": image.width,
         "height": image.height,
+        "source": {"width": width, "height": height},
         "sha256": hashlib.sha256(encoded).hexdigest(),
         "origin": {"x": x, "y": y},
-        "scale": scale,
+        "scale": round(effective_scale, 6),
     }
