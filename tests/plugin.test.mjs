@@ -98,7 +98,7 @@ test('mock routes authorize, enforce methods, and isolate session opt-in without
   assert.equal((await host.call('session', { action: 'resume' })).ok, false)
   assert.equal((await host.call('control', { commands: 'click; bad' })).ok, false)
   assert.equal((await host.call('annotate', { commands: 'click' })).ok, false)
-  assert.equal((await host.call('control', { commands: 'box 1,2,3,4' })).ok, false)
+  assert.equal((await host.call('annotate', { commands: 'activate title="App"' })).ok, false)
   assert.equal((await host.route('state')).running, false)
   assert.equal((await host.route('stop')).stopped, true)
   assert.equal((await host.route('resume')).stopped, false)
@@ -342,16 +342,18 @@ test('glide_control observeAfter attaches DisplayFrameFence screenshot in one tu
   assert.equal(toggled.cursorSpeed, 'instant')
   assert.equal(toggled.observeAfter, true)
 
-  // Single glide_control call executes 3 moves locally AND returns settled screenshot attachment.
+  // Single glide_control call executes mixed annotation + moves locally AND returns settled screenshot + UIA elements.
   const combined = await host.call(
     'control',
-    { commands: 'move 10,20 instant; move 30,40 fast; click left 30,40', observeAfter: { scale: 0.25, timeoutMs: 60 } },
+    { commands: 'box 1,2,30,40 #22d3ee; move 10,20 instant; move 30,40 fast; click left 30,40; clear', observeAfter: { scale: 0.25, timeoutMs: 60 } },
     'fast-s',
   )
   assert.equal(combined.ok, true)
-  assert.equal(combined.completed, 3)
-  assert.equal(combined.total, 3)
+  assert.equal(combined.completed, 5)
+  assert.equal(combined.total, 5)
   assert(combined.observation && combined.observation.width > 0)
+  assert.match(combined.observation.observation_id, /^obs\d+$/)
+  assert(Array.isArray(combined.observation.elements))
   assert.equal(combined.attachment.mediaType, 'image/jpeg')
   const blocks = host.tools.get('glide_control').output.render({}, combined)
   assert.equal(blocks.length, 2)

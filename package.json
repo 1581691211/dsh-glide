@@ -1,6 +1,6 @@
 {
   "name": "dsh-glide",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Windows desktop observation, UIA grounding, transparent canvas annotations, smooth virtual cursor, cross-window batch control, and voice input plugin for DeepSeek Harness (DSH).",
   "license": "MIT",
   "author": "1581691211",

@@ -22,9 +22,9 @@ Traditional computer-use plugins work as a black box: take a screenshot, silentl
 | Capability | Classic MCP Screenshot/Click | **DSH-Glide** |
 |---|---|---|
 | Screen awareness | Raw full-screen dump | DPI-aware capture + Windows UIA semantic tree (`@obsN:eM`) + auto 100px grid for Chromium/Electron apps |
-| "Show me, don't touch" | Not supported | **Full-screen transparent click-through canvas** (per-pixel alpha boxes & callouts) |
-| Mouse visibility & safety | Silently steals your cursor | **Smooth virtual cursor with click ripple** + **physical takeover pause & global Double-Esc stop** + opt-in **Guardian two-phase confirmation** |
-| Cross-window speed | Separate round-trips per step | Single local `POST /batch`: `activate`, `click`, UTF-16 clipboard `paste`, `hotkey`, plus `observeAfter` settled screenshot |
+| "Show me, don't touch" | Not supported | **Full-screen transparent click-through canvas** (pixel-exact UIA boxes & labels + **glowing yellow target-window frame**) |
+| Mouse visibility & safety | Silently steals your cursor | **Smooth virtual cursor with click ripple** + **1ms pointer auto-restore** + **global Double-Esc agent-turn stop** + opt-in **Guardian two-phase confirmation** |
+| Cross-window speed | 4–5 slow LLM round-trips | **1–2 turn mixed `POST /batch`**: `activate` + `observeAfter` (screenshot + UIA `@obsN:eM`) + combined `box`/`text`/`focus`/`paste`/`clear` |
 | Stuck keys / emergency abort | Risky on failure | **`InputGuard` down/up pairing** + topmost **TaskPill Stop** + `/stop` & `/resume` |
 | Desktop footprint | Heavy Electron / browser | Lightweight native **Python 3 + Win32 Layered Window** (zero npm runtime deps) |
 | DSH integration | External config | Native **Cordis bundle** + composer pill & voice mic (`conversation.input.left`) |

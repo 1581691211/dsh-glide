@@ -335,12 +335,31 @@ class CompanionServer(ThreadingHTTPServer):
                 return {"ok": False, "decision": "stopped"}
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
+            self._highlight_active_window()
             self.controller.execute(action, arguments)
             if method in ("click", "double_click", "mouse_down"):
                 self.overlay.pulse_cursor()
         except InputStopped:
             return {"ok": False, "decision": "stopped"}
         return {"ok": True}
+
+    def _highlight_active_window(self, window=None):
+        """Frame the target window with a glowing yellow click-through border."""
+        try:
+            if window is None:
+                if self.dry_run:
+                    return
+                window = get_foreground_window()
+            if window is None:
+                return
+            pid = window.get("pid") if isinstance(window, dict) else getattr(window, "pid", None)
+            if pid == os.getpid():
+                return
+            bounds = window.get("bounds_px") if isinstance(window, dict) else getattr(window, "bounds_px", None)
+            if bounds and len(bounds) == 4 and bounds[2] > 0 and bounds[3] > 0:
+                self.overlay.set_target_window(bounds)
+        except Exception:
+            pass
 
     def _wait_for_cursor_glide(self, x_arg, y_arg, speed, cancel):
         """Let the live virtual cursor finish gliding before SendInput snaps the OS pointer."""
@@ -504,6 +523,7 @@ class CompanionServer(ThreadingHTTPServer):
             options = {"expected_element": element, "cancel": cancel, "simulate": self._simulate_uia}
             if method == "set_value":
                 options["value"] = arguments["value"]
+            self._highlight_active_window(window)
             result = getattr(self.uia, method)(window, selector, **options)
             if result.status == "ok":
                 self.overlay.pulse_cursor()
@@ -550,6 +570,7 @@ class CompanionServer(ThreadingHTTPServer):
             window = None
         else:
             window = activate_window(**arguments).to_dict()
+            self._highlight_active_window(window)
             self.overlay.reveal_cursor()
         return {"ok": True, "window": window}
 
@@ -561,10 +582,20 @@ class CompanionServer(ThreadingHTTPServer):
             raise ValueError("commands must be a list")
         _validate_action_policy(guardian, timeout, trust_seconds, session)
         cursor_duration(cursor_speed)
+        include_uia = False
+        obs_scope = "active_window"
         if type(observe_after) is bool:
             observation_options = {} if observe_after else None
         elif isinstance(observe_after, dict):
-            observation_options = observe_after
+            observation_options = dict(observe_after)
+            if "uia" in observation_options:
+                include_uia = observation_options.pop("uia")
+                if type(include_uia) is not bool:
+                    raise ValueError("observe_after.uia must be a boolean")
+            if "scope" in observation_options:
+                obs_scope = observation_options.pop("scope")
+                if obs_scope not in ("desktop", "active_window"):
+                    raise ValueError("observe_after.scope must be desktop or active_window")
         else:
             raise ValueError("observe_after must be a boolean or an object")
         if observation_options is not None:
@@ -572,11 +603,13 @@ class CompanionServer(ThreadingHTTPServer):
 
         return self._schedule(session or "", lambda cancel: self._batch(
             commands, guardian, timeout, trust_seconds, session or "", cursor_speed,
-            observation_options, cancel, expected_observation), command_id, expected_generation,
+            observation_options, cancel, expected_observation,
+            include_uia=include_uia, obs_scope=obs_scope), command_id, expected_generation,
             {"ok": False, "decision": "stopped", "completed": 0, "total": len(commands)})
 
     def _batch(self, commands, guardian, timeout, trust_seconds, session, cursor_speed,
-               observation_options, cancel, expected_observation):
+               observation_options, cancel, expected_observation, *,
+               include_uia=False, obs_scope="active_window"):
         completed = 0
         total = len(commands)
         success = False
@@ -632,8 +665,23 @@ class CompanionServer(ThreadingHTTPServer):
             if steps:
                 result.update(backend=steps[-1]["backend"], steps=steps)
             if observation_options is not None:
-                result["observation"] = wait_for_frame(_stop_event=self._stopped,
-                                                       **observation_options)
+                settled = wait_for_frame(_stop_event=self._stopped, **observation_options)
+                if include_uia and not cancel.is_set() and not self._stopped.is_set():
+                    try:
+                        obs = self.observe(
+                            scope=obs_scope,
+                            scale=observation_options.get("scale", 1.0),
+                            format=observation_options.get("format", "jpeg"),
+                            quality=observation_options.get("quality", 82),
+                            max_dimension=observation_options.get("max_dimension", 1280),
+                            grid=observation_options.get("grid", "auto"),
+                            uia=True,
+                        )
+                        result["observation"] = obs if obs.get("ok") else settled
+                    except Exception:
+                        result["observation"] = settled
+                else:
+                    result["observation"] = settled
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
             success = True
@@ -671,6 +719,7 @@ class CompanionServer(ThreadingHTTPServer):
                 self.controller.release_all()
         finally:
             self.overlay.clear()
+            self.overlay.clear_target_window()
             self.overlay.hide_cursor()
             self.overlay.set_pill(pill, True, True)
 
@@ -875,6 +924,16 @@ class CompanionHandler(BaseHTTPRequestHandler):
                 return 403, {"ok": False, "error": "approval requires local confirmation"}
             if not getattr(server.guardian, decision)():
                 return 409, {"ok": False, "error": "no pending confirmation"}
+            return 200, {"ok": True}
+        if self.path == "/target_window":
+            if body.get("visible") is False or body.get("bounds") is None:
+                server.overlay.clear_target_window()
+            else:
+                server.overlay.set_target_window(
+                    body.get("bounds"),
+                    color=body.get("color", "#facc15"),
+                    auto_hide=body.get("auto_hide", True),
+                )
             return 200, {"ok": True}
         if self.path == "/annotate":
             if server._stopped.is_set():

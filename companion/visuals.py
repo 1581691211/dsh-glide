@@ -303,6 +303,51 @@ def render_text_annotation(text, color):
     return surface.finish()
 
 
+def render_window_border_edges(width, height, color="#facc15", thickness=10):
+    """Render 4 lightweight, inward-glowing border strips for a target window.
+
+    Using four edge strips instead of a full-window RGBA bitmap keeps memory
+    under ~200 KB even on 4K maximized windows and avoids transparent-center blits.
+    """
+    width = max(8, int(width))
+    height = max(8, int(height))
+    t = max(4, min(int(thickness), width // 2, height // 2))
+    r, g, b = ImageColor.getrgb(color)[:3]
+    core = min(3, t)
+    alphas = [
+        245 if i < core else round(105 * (1.0 - (i - core + 1) / max(1, t - core + 1)) ** 2)
+        for i in range(t)
+    ]
+
+    # Top & bottom horizontal strips (full width x t)
+    v_col = Image.new("RGBA", (1, t))
+    v_col.putdata([(r, g, b, a) for a in alphas])
+    top_img = v_col.resize((width, t), Image.Resampling.NEAREST)
+    top_draw = ImageDraw.Draw(top_img)
+    # Cap left/right corners cleanly so vertical edges meet without double-alpha seams.
+    top_draw.rectangle((0, 0, core - 1, t - 1), fill=(r, g, b, 245))
+    top_draw.rectangle((width - core, 0, width - 1, t - 1), fill=(r, g, b, 245))
+    bottom_img = top_img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+    # Left & right vertical strips (t x inner_h)
+    inner_h = max(0, height - 2 * t)
+    if inner_h > 0:
+        h_row = Image.new("RGBA", (t, 1))
+        h_row.putdata([(r, g, b, a) for a in alphas])
+        left_img = h_row.resize((t, inner_h), Image.Resampling.NEAREST)
+        right_img = left_img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    else:
+        left_img = right_img = None
+
+    return {
+        "thickness": t,
+        "top": top_img,
+        "bottom": bottom_img,
+        "left": left_img,
+        "right": right_img,
+    }
+
+
 def render_preview_sheet(path):
     """Export a QA sheet of every renderer over both dark and light backgrounds."""
     width, height = 1040, 770

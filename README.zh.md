@@ -22,9 +22,9 @@
 | 能力 | 传统 MCP 截图/点击 | **DSH-Glide** |
 |---|---|---|
 | 屏幕感知 | 整屏原图直传 | DPI 感知截屏 + Windows UIA 语义树（`@obsN:eM`）+ Chromium/Electron 自动 100px 标尺网格 |
-| “指给你看，不动鼠标” | 不支持 | **全屏透明点击穿透画布**（逐像素 Alpha 高亮框 + 标签批注） |
-| 光标可见与安全感 | 毫无征兆抢占光标 | **平滑虚拟光标与点击涟漪** + **物理接管暂停 / 全局双击 Esc 急停** + 可选 **Guardian 两阶段确认** |
-| 跨窗口操作速度 | 逐步往返延迟高 | 单次本地 `POST /batch`：`activate` 切窗、`click`、UTF-16 剪贴板 `paste`、`hotkey`，加 `observeAfter` 同回合验图 |
+| “指给你看，不动鼠标” | 不支持 | **全屏透明点击穿透画布**（UIA 像素级精准框注 + **操作中目标窗口黄色发光边框**） |
+| 光标可见与安全感 | 毫无征兆抢占光标 | **平滑虚拟光标与点击涟漪** + **1ms 实体鼠标归还** + **全局双击 Esc 联动秒停** + 可选 **Guardian 两阶段确认** |
+| 跨窗口操作速度 | 4–5 轮缓慢往返 | **1–2 轮混合 `POST /batch`**：`activate` + `observeAfter` 同回合返回截图与 UIA `@obsN:eM`，支持标注与代操混排一次完成 |
 | 急停与防卡键 | 异常中断易卡键 | **`InputGuard` 按下/抬起成对追踪** + 置顶 **TaskPill 急停** + 恢复机制 |
 | 桌面端开销 | 重型 Electron 壳 | 轻量原生 **Python 3 + Win32 Layered Window**（零运行时 npm 依赖） |
 | DSH 集成体验 | 手动配置外部服务 | 原生 **Cordis Bundle** + 输入框左侧胶囊开关与语音麦克风（`conversation.input.left`） |

@@ -14,6 +14,7 @@ from companion.visuals import (
     render_pill,
     render_preview_sheet,
     render_text_annotation,
+    render_window_border_edges,
 )
 
 
@@ -68,6 +69,29 @@ class VisualRendererTests(unittest.TestCase):
         self.assertTrue(_has_alpha_variance(box))
         self.assertEqual(clipped.size, (200, 140))
         self.assertTrue(_has_alpha_variance(label))
+
+    def test_window_border_edges_render_four_lightweight_strips(self):
+        edges = render_window_border_edges(900, 600, color="#facc15", thickness=10)
+        self.assertEqual(edges["thickness"], 10)
+        self.assertEqual(edges["top"].size, (900, 10))
+        self.assertEqual(edges["bottom"].size, (900, 10))
+        self.assertEqual(edges["left"].size, (10, 580))
+        self.assertEqual(edges["right"].size, (10, 580))
+        # Outer rim is solid bright yellow; inner edge fades smoothly.
+        self.assertGreater(edges["top"].getpixel((450, 0))[3], 220)
+        self.assertLess(edges["top"].getpixel((450, 9))[3], 40)
+        self.assertGreater(edges["top"].getpixel((0, 9))[3], 220)
+
+    def test_overlay_target_window_sets_and_clears_on_stop(self):
+        server = CompanionServer(host="127.0.0.1", port=0, headless=True, dry_run=True)
+        try:
+            server.overlay.set_target_window((100, 120, 800, 500))
+            self.assertEqual(server.overlay.target_window,
+                             {"x": 100, "y": 120, "width": 800, "height": 500, "color": "#facc15"})
+            server.stop_actions("double_esc")
+            self.assertIsNone(server.overlay.target_window)
+        finally:
+            server.server_close()
 
     def test_preview_sheet_exports_valid_png(self):
         with tempfile.TemporaryDirectory() as tmp:

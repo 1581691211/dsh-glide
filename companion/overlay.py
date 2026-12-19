@@ -9,7 +9,8 @@ import time
 from .capture import desktop_bounds, enable_dpi_awareness, integer, number
 from .layered import LayeredDesktop, LayeredWindow
 from .visuals import (ANNOTATION_MARGIN, render_box_annotation, render_cursor,
-                      render_guardian, render_pill, render_text_annotation)
+                      render_guardian, render_pill, render_text_annotation,
+                      render_window_border_edges)
 
 
 CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.12, "normal": 0.18, "slow": 0.30}
@@ -299,6 +300,70 @@ class GuardianPrompt:
         self.window.destroy()
 
 
+class WindowBorder:
+    """Click-through glowing border framing the active target window."""
+
+    IDLE_HIDE_MS = 3500
+
+    def __init__(self, root, desktop, bounds):
+        self.root = root
+        self._bounds = bounds
+        self._edges = {
+            side: LayeredWindow(desktop, click_through=True)
+            for side in ("top", "bottom", "left", "right")
+        }
+        self._hide_after = None
+        self._last_spec = None
+
+    def _cancel_hide(self):
+        if self._hide_after is not None:
+            self.root.after_cancel(self._hide_after)
+            self._hide_after = None
+
+    def show(self, x, y, width, height, color="#facc15", auto_hide=True):
+        self._cancel_hide()
+        d_left, d_top, d_width, d_height = self._bounds
+        x0 = max(d_left, int(x))
+        y0 = max(d_top, int(y))
+        x1 = min(d_left + d_width, int(x) + int(width))
+        y1 = min(d_top + d_height, int(y) + int(height))
+        w, h = x1 - x0, y1 - y0
+        if w < 8 or h < 8:
+            self.hide()
+            return
+        spec = (x0, y0, w, h, color)
+        if spec != self._last_spec or not self._edges["top"].visible:
+            rendered = render_window_border_edges(w, h, color=color)
+            t = rendered["thickness"]
+            self._edges["top"].present(rendered["top"], x0, y0)
+            self._edges["bottom"].present(rendered["bottom"], x0, y0 + h - t)
+            if rendered["left"] is not None:
+                self._edges["left"].present(rendered["left"], x0, y0 + t)
+                self._edges["right"].present(rendered["right"], x0 + w - t, y0 + t)
+            else:
+                self._edges["left"].hide()
+                self._edges["right"].hide()
+            self._last_spec = spec
+        else:
+            for side, win in self._edges.items():
+                if win.visible:
+                    win.raise_top()
+        if auto_hide:
+            self._hide_after = self.root.after(self.IDLE_HIDE_MS, self.hide)
+
+    def hide(self):
+        self._cancel_hide()
+        self._last_spec = None
+        for win in self._edges.values():
+            win.hide()
+
+    def destroy(self):
+        self._cancel_hide()
+        self._last_spec = None
+        for win in self._edges.values():
+            win.destroy()
+
+
 class Overlay:
     """Thread-safe facade. Tk is created and run only on the owning thread."""
 
@@ -308,6 +373,7 @@ class Overlay:
         self._audio_level = audio_level
         self.cursor = None
         self.annotations = []
+        self.target_window = None
         # Hidden until stop/resume reports something: simply spawning the
         # companion for a capture must not drop a bar on the user's screen.
         self.pill = {"text": "DSH Glide", "visible": False}
@@ -330,6 +396,8 @@ class Overlay:
         self.root.withdraw()
         self._left, self._top, self._width, self._height = desktop_bounds()
         self._desktop = LayeredDesktop()
+        self._window_border = WindowBorder(
+            self.root, self._desktop, (self._left, self._top, self._width, self._height))
         self._annotation_windows = []
         self._ghost_cursor = GhostCursor(self.root, self._desktop)
         self._task_pill = TaskPill(self.root, lambda: self.on_stop(), self._desktop,
@@ -376,6 +444,7 @@ class Overlay:
         self._remove_prompt()
         self._task_pill.destroy()
         self._ghost_cursor.destroy()
+        self._window_border.destroy()
         self._clear_annotations()
         self._desktop.close()
         self.root.destroy()
@@ -411,6 +480,38 @@ class Overlay:
 
     def _hide_cursor(self):
         self._ghost_cursor.hide()
+
+    def set_target_window(self, bounds, color="#facc15", auto_hide=True):
+        if bounds is None:
+            self.clear_target_window()
+            return
+        if not isinstance(bounds, (list, tuple)) or len(bounds) != 4:
+            raise ValueError("bounds must be [x, y, width, height]")
+        x, y, width, height = (integer(v, name) for v, name in zip(bounds, ("x", "y", "width", "height")))
+        if width <= 0 or height <= 0:
+            raise ValueError("target window dimensions must be positive")
+        if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            raise ValueError("color must be a six-digit hex color")
+        with self._lock:
+            self.target_window = {"x": x, "y": y, "width": width, "height": height, "color": color}
+            self._post(self._show_target_window, x, y, width, height, color, bool(auto_hide))
+
+    def _show_target_window(self, x, y, width, height, color, auto_hide):
+        self._window_border.show(x, y, width, height, color=color, auto_hide=auto_hide)
+        for window in self._annotation_windows:
+            window.raise_top()
+        self._ghost_cursor.window.raise_top()
+        self._task_pill.window.raise_top()
+        if self._prompt is not None:
+            self._prompt.window.raise_top()
+
+    def clear_target_window(self):
+        with self._lock:
+            self.target_window = None
+            self._post(self._hide_target_window)
+
+    def _hide_target_window(self):
+        self._window_border.hide()
 
     def annotate(self, kind, x, y, width=None, height=None, text=None, color="#00c8ff"):
         x, y = integer(x, "x"), integer(y, "y")
