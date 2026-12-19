@@ -1,0 +1,50 @@
+{
+  "name": "dsh-glide",
+  "version": "0.1.0",
+  "description": "Skydive-inspired transparent canvas annotation, virtual cursor & Guardian-protected computer use plugin for DeepSeek Harness (DSH).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "companion",
+    "scripts",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "computer-use",
+    "windows",
+    "overlay",
+    "guardian",
+    "annotation"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/dsl.test.mjs tests/plugin.test.mjs && python -m unittest discover -s tests -v",
+    "test:node": "node --test tests/dsl.test.mjs tests/plugin.test.mjs",
+    "test:py": "python -m unittest discover -s tests -v",
+    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/dsl.js && node --check lib/companion-bridge.js",
+    "demo": "python scripts/demo_overlay.py"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

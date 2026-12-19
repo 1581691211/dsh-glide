@@ -128,7 +128,7 @@ class HTTPTests(unittest.TestCase):
                                  "version": __version__, "dry_run": True, "headless": True})
         self.assertEqual(len(bytes.fromhex(self.server.token)), 32)
         for endpoint in ("/capture", "/annotate", "/annotate/clear", "/cursor/move",
-                         "/pill", "/action", "/guardian/decision", "/stop", "/shutdown"):
+                         "/pill", "/action", "/guardian/decision", "/stop", "/resume", "/shutdown"):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(request(self.server.port, endpoint)[0], 401)
                 self.assertEqual(request(self.server.port, endpoint, token="wrong")[0], 401)
@@ -214,6 +214,19 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.post("/action", {"method": "click", "guardian": mode}),
                              (200, {"ok": False, "decision": "stopped"}))
         self.assertEqual(len(self.server.controller.events), events)
+
+    def test_resume_restores_auto_and_confirm_actions(self):
+        self.assertEqual(self.post("/stop"), (200, {"ok": True}))
+        self.assertEqual(self.post("/resume"), (200, {"ok": True}))
+        self.assertEqual(self.server.overlay.pill, {"text": "Ready", "visible": True})
+        self.assertEqual(self.post("/action", {"method": "click", "guardian": "auto"}),
+                         (200, {"ok": True}))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", {"method": "click", "timeout": 5})
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "approve"}),
+                             (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5), (200, {"ok": True}))
 
     def test_shutdown_cancels_pending_action(self):
         with ThreadPoolExecutor(max_workers=1) as pool:

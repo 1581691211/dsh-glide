@@ -1,0 +1,132 @@
+# DSH-Glide
+
+**受 Skydive 启发的 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai) 桌面协同插件：实时看屏、全屏透明画布标注、虚拟光标预演与 Guardian 两阶段安全代操。**
+
+[English README](./README.md)
+
+---
+
+## 为什么做 DSH-Glide？
+
+传统的 Computer Use 插件大多是“黑盒截图 → 悄悄抢鼠标 → 盲目点击”。**DSH-Glide** 将现代实时桌面伴随交互带入 DeepSeek Harness，同时保持 100% 开源洁净室实现、零重型依赖和极速启动：
+
+| 能力 | 传统 MCP 截图/点击 | **DSH-Glide** |
+|---|---|---|
+| 屏幕感知 | 整屏原图直传 | DPI 感知截屏 + 区域裁剪 + 缩放 + 可选坐标网格 |
+| “指给你看，不动鼠标” | 不支持 | **全屏透明点击穿透画布**（实时高亮框 + 标签批注） |
+| 鼠标安全感 | 毫无征兆抢占光标 | **平滑虚拟光标预演** + **Guardian 两阶段确认** |
+| 急停与防卡键 | 异常中断易卡键 | **`InputGuard` 按下/抬起成对追踪** + 置顶 **TaskPill 急停** + 恢复机制 |
+| 桌面端开销 | 重型 Electron 壳 | 轻量原生 **Python 3 + Win32 Layered Window**（<300ms 启动） |
+| DSH 集成体验 | 手动配置外部服务 | 原生 **Cordis Bundle** + 输入框左侧胶囊开关（`conversation.input.left`） |
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    DSH["DeepSeek Harness (Cordis 宿主)"]
+    UI["输入框胶囊与悬浮面板 (lib/client.js)"]
+    Plugin["DSH-Glide 插件 (lib/index.js + lib/dsl.js)"]
+    Bridge["伴随进程桥接 (Bearer Token HTTP)"]
+    Comp["Windows 桌面覆层伴随进程 (Python 3 + Win32)"]
+    Canvas["全屏透明点击穿透画布 & 虚拟光标"]
+    Guard["Guardian 两阶段确认 & TaskPill 急停"]
+    Input["Win32 SendInput + InputGuard"]
+
+    UI <-->|/dsh-glide/state,toggle,stop,resume| Plugin
+    DSH <-->|glide_observe / annotate / control / session| Plugin
+    Plugin <--> Bridge
+    Bridge <-->|127.0.0.1 + 32字节随机 Token| Comp
+    Comp --> Canvas
+    Comp --> Guard
+    Guard -->|用户放行| Input
+```
+
+---
+
+## 注册到 DSH 的原生工具
+
+在 DSH 输入框左侧点击 **Glide 桌面** 胶囊开启本会话权限后，模型即可调用 4 个精简工具：
+
+1. **`glide_observe`**：DPI 感知全屏/区域截屏，支持缩放（`0.25–1.0`）和可选坐标网格叠加。
+2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
+3. **`glide_control`**：执行紧凑的 **Glide DSL** 桌面操作指令，默认受 **Guardian 两阶段确认** 保护（可切换 `confirm` / `auto`）。
+4. **`glide_session`**：查询伴随服务健康状态、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
+
+---
+
+## 紧凑 Glide DSL 语法
+
+告别冗长的嵌套 JSON，模型可用极简可读指令控制画布与桌面：
+
+```text
+box 420,260,320,64 #00d4ff
+text 420,232 #00d4ff: 目标提交按钮
+move 580,292
+click left 580,292
+wait 200
+type Hello from DSH-Glide
+hotkey CTRL+S
+selection copy
+scroll -360
+clear
+```
+
+---
+
+## 安全与 Guardian 机制
+
+- **按会话默认关闭**：需用户在 DSH 输入框胶囊中显式开启，模型才可调用桌面控制工具。
+- **两阶段确认（`guardian: "confirm"`）**：
+  1. 虚拟光标先平滑移动到目标坐标；
+  2. 目标旁弹出轻量 `Confirm / Cancel` 确认条；
+  3. 仅在用户放行后才真正触发 `SendInput`；并发重叠请求会被直接拒绝（`409 GuardianBusy`）。
+- **防卡键与全局急停（`InputGuard`）**：追踪所有按下状态，点击 TaskPill 的 **Stop** 或调用 `/stop` 时立即取消待确认检查、按逆序释放所有已按下按键/鼠标并清空标注。
+- **仅回环加密通信**：伴随进程强制仅监听 `127.0.0.1` 随机空闲端口，使用每次启动生成的 32 字节随机 Bearer Token 鉴权（恒定时间 HMAC 比对）。
+
+---
+
+## 快速上手
+
+### 1. 立即体验桌面透明覆层 Demo（安全 Dry-Run，不产生真实点击）
+
+```powershell
+python scripts/demo_overlay.py
+```
+
+### 2. 本地链接安装到 DeepSeek Harness
+
+```powershell
+dsh plugin --profile desktop add link:D:\Projects\dsh-glide
+```
+
+重载 DSH 后，点击对话输入框左侧的 **Glide 桌面** 胶囊即可开关及切换 Guardian 模式。
+
+### 3. 运行自动化测试
+
+```powershell
+# Python 伴随服务单元测试与无头 HTTP 集成测试
+python -m unittest discover -s tests -v
+
+# Node.js DSL、Cordis 插件与真实伴随进程端到端测试
+node --test tests/dsl.test.mjs tests/plugin.test.mjs
+```
+
+---
+
+## 环境要求
+
+- **系统**：Windows 10 / 11
+- **Node.js**：`>= 22`（零运行时 npm 依赖）
+- **Python**：`>= 3.10`（需自带 `tkinter` 与 `Pillow`）
+
+## 路线图
+
+- [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
+- [ ] **Phase 2**：全局快捷键语音呼出（离线 `faster-whisper` 转写 + 自动附带当前屏幕快照注入 DSH）
+- [ ] **Phase 3**：操作审计时间轴回放与 `dsh-market` 正式上架
+
+## 开源协议
+
+[MIT](./LICENSE)

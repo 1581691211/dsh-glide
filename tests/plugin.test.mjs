@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
+import test from 'node:test'
+import plugin, { apply } from '../lib/index.js'
+import { CompanionBridge } from '../lib/companion-bridge.js'
+
+const companion = { args: ['--headless', '--dry-run'] }
+
+function mockContext(services = ['tools', 'webServer']) {
+  const tools = new Map(), routes = new Map(), disposers = []
+  const register = (map, key) => value => {
+    assert(!map.has(value[key]))
+    map.set(value[key], value)
+    return () => map.delete(value[key])
+  }
+  const ctx = {
+    tools: { register: register(tools, 'name') },
+    webServer: { register: register(routes, 'path') },
+    get: key => ctx[key],
+    effect(fn) { disposers.push(fn()) },
+    inject(deps, fn) { if (deps.every(dep => services.includes(dep))) fn(ctx) },
+  }
+  return {
+    ctx, tools, routes,
+    async dispose() { for (const dispose of disposers.splice(0).reverse()) await dispose?.() },
+    call(name, args = {}, id = 'a', signal = new AbortController().signal) {
+      return tools.get(`glide_${name}`).execute(args, { agent: { sessionId: id }, signal })
+    },
+    async route(operation, { method = operation === 'state' ? 'GET' : 'POST', id = 'a', body = {}, peer } = {}) {
+      const path = `/dsh-glide/${operation}`
+      const req = Readable.from(method === 'POST' ? [JSON.stringify(body)] : [])
+      req.method = method
+      req.url = `${path}?sessionId=${encodeURIComponent(id)}`
+      const response = { statusCode: 0, headers: {}, setHeader(key, value) { this.headers[key] = value },
+        end(value) { this.body = JSON.parse(value) } }
+      await routes.get(path).handler(req, response, peer)
+      return { status: response.statusCode, ...response.body }
+    },
+  }
+}
+
+function assertExited(pid) {
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+}
+
+test('Cordis apply is safe with missing or broken optional services', async () => {
+  assert.equal(plugin.name, 'dsh-glide')
+  assert.equal(plugin.apply, apply)
+  const host = mockContext([])
+  assert.doesNotThrow(() => apply(host.ctx))
+  assert.equal(host.tools.size, 0)
+  assert.equal(host.routes.size, 0)
+  await host.dispose()
+  const toolsOnly = mockContext(['tools'])
+  apply(toolsOnly.ctx)
+  assert.equal(toolsOnly.tools.size, 4)
+  assert.equal(toolsOnly.routes.size, 0)
+  await toolsOnly.dispose()
+  assert.doesNotThrow(() => apply({ effect: () => { throw new Error('missing effect') } }))
+})
+
+test('mock routes authorize, enforce methods, and isolate session opt-in without spawning', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { companion })
+  assert.equal(host.routes.size, 4)
+  assert.equal(host.tools.size, 4)
+  for (const tool of host.tools.values()) {
+    assert.equal(tool.parameters.type, 'object')
+    assert.equal(tool.output.schema.type, 'object')
+    assert.equal(tool.output.render({}, { ok: true })[0].type, 'text')
+  }
+  const start = await host.route('state')
+  assert.equal(start.enabled, false)
+  assert.equal(start.guardian, 'confirm')
+  assert.equal(start.running, false)
+  assert.equal((await host.call('control', { commands: 'click' })).ok, false)
+  assert.equal((await host.route('toggle', { method: 'GET' })).status, 405)
+  host.ctx.connection = { requestRejection: () => ({ status: 401, message: 'denied' }) }
+  assert.equal((await host.route('toggle')).status, 401)
+  delete host.ctx.connection
+  assert.equal((await host.route('toggle', { peer: { principal: { kind: 'guest' } } })).status, 403)
+  assert.equal((await host.route('toggle', { body: { enabled: 'yes' } })).status, 400)
+  assert.equal((await host.route('toggle', { body: { guardian: 'invalid' } })).status, 400)
+  assert.equal((await host.route('toggle', { body: { enabled: true } })).enabled, true)
+  assert.equal((await host.route('toggle', { body: { guardian: 'auto' } })).guardian, 'auto')
+  assert.equal((await host.route('toggle', { body: { guardian: 'confirm' } })).guardian, 'confirm')
+  assert.equal((await host.call('session')).enabled, true)
+  assert.equal((await host.call('session', {}, 'b')).enabled, false)
+  assert.equal((await host.call('session', { action: 'stop' }, 'b')).ok, false)
+  assert.equal((await host.call('session', { action: 'resume' })).ok, false)
+  assert.equal((await host.call('control', { commands: 'click; bad' })).ok, false)
+  assert.equal((await host.call('annotate', { commands: 'click' })).ok, false)
+  assert.equal((await host.call('control', { commands: 'box 1,2,3,4' })).ok, false)
+  assert.equal((await host.route('state')).running, false)
+  assert.equal((await host.route('stop')).stopped, true)
+  assert.equal((await host.route('resume')).stopped, false)
+  assert.equal((await host.route('toggle')).enabled, false)
+})
+
+test('real companion bridge starts only once, authenticates, bounds audit, and disposes', async t => {
+  const bridge = new CompanionBridge({ ...companion, auditLimit: 3 })
+  t.after(() => bridge.dispose())
+  assert.equal(bridge.state.running, false)
+  const health = await Promise.all(Array.from({ length: 4 }, () => bridge.request('/health', {}, { method: 'GET' })))
+  const pid = health[0].pid
+  assert(health.every(item => item.pid === pid && item.headless && item.dry_run))
+  assert.equal(bridge.state.recentAudit.length, 3)
+  assert.deepEqual(await bridge.request('/action', { method: 'click', guardian: 'auto' }), { ok: true })
+  assert.deepEqual(await bridge.request('/stop'), { ok: true })
+  assert.deepEqual(await bridge.request('/action', { method: 'click', guardian: 'auto' }), { ok: false, decision: 'stopped' })
+  assert.deepEqual(await bridge.request('/resume'), { ok: true })
+  assert.deepEqual(await bridge.request('/action', { method: 'click', guardian: 'auto' }), { ok: true })
+  assert.equal(bridge.state.recentAudit.length, 3)
+  await bridge.dispose()
+  assert.equal(bridge.state.running, false)
+  assertExited(pid)
+  await assert.rejects(bridge.request('/health', {}, { method: 'GET' }), /disposed/)
+})
+
+test('failed Python startup rejects without leaving a process', async t => {
+  const bridge = new CompanionBridge({ python: 'dsh-glide-python-does-not-exist' })
+  t.after(() => bridge.dispose())
+  await assert.rejects(bridge.start(), /cannot start Python companion/)
+  assert.equal(bridge.state.running, false)
+})
+
+test('config-enabled live plugin controls and annotates, then stop/resume and unload', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { enabled: true, guardian: 'auto', companion })
+  assert.equal((await host.call('session')).enabled, true)
+  assert.equal((await host.call('session')).running, false)
+  const invalidCapture = await host.call('observe', { scale: 0 })
+  assert.equal(invalidCapture.ok, false)
+  assert.match(invalidCapture.error, /scale/)
+  const control = await host.call('control', { commands: 'move -2,4;click right;scroll -1,2;type hello;hotkey ctrl+a;selection copy' })
+  assert.deepEqual(control, { ok: true, completed: 7, total: 7 })
+  const annotation = await host.call('annotate', { commands: 'box -2,4,10,20; text 4,5 #ffffff: test;clear; wait 0' })
+  assert.equal(annotation.ok, true)
+  const session = await host.call('session')
+  assert(session.running)
+  assert(session.recentAudit.some(entry => entry.path === '/action' && entry.ok))
+  assert.equal((await host.call('session', {}, 'b')).recentAudit.length, 0)
+  const pid = session.pid
+  const batch = host.call('control', { commands: 'wait 60000;click' })
+  await delay(10)
+  assert.equal((await host.route('stop')).stopped, true)
+  assert.equal((await batch).ok, false)
+  assert.equal((await host.call('control', { commands: 'click' })).ok, false)
+  assert.equal((await host.route('resume')).stopped, false)
+  assert.equal((await host.call('control', { commands: 'click' })).ok, true)
+  assert.equal((await host.route('toggle', { id: 'b', body: { enabled: false } })).enabled, false)
+  assert.equal((await host.call('session')).stopped, false)
+  assert.equal((await host.call('control', { commands: 'click' }, 'b')).ok, false)
+  assert.equal((await host.call('control', { commands: 'down left' })).ok, true)
+  assert.equal((await host.route('toggle', { body: { enabled: false } })).stopped, true)
+  await host.dispose()
+  assert.equal(host.tools.size, 0)
+  assert.equal(host.routes.size, 0)
+  assertExited(pid)
+})
+
+test('default guardian confirms instead of executing automatically, and unload cancels it', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { enabled: true, companion })
+  const pending = host.call('control', { commands: 'click 10,10' })
+  let state
+  for (let i = 0; i < 100; i++) {
+    state = await host.call('session')
+    if (state.running) break
+    await delay(50)
+  }
+  assert(state.running)
+  const pid = state.pid
+  await delay(100)
+  await host.dispose()
+  assert.equal((await pending).ok, false)
+  assertExited(pid)
+})

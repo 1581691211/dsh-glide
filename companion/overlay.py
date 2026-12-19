@@ -344,3 +344,7 @@ class Guardian:
         with self._condition:
             self._stopped = True
             return self._resolve("stopped")
+
+    def reset_stop(self):
+        with self._condition:
+            self._stopped = False

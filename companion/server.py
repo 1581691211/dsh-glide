@@ -101,6 +101,15 @@ class CompanionServer(ThreadingHTTPServer):
                 self.overlay.clear()
                 self.overlay.set_pill("Stopped", True)
 
+    def resume_actions(self):
+        with self._stop_lock:
+            if self.shutdown_event.is_set():
+                raise ValueError("companion is shutting down")
+            self.controller.reset_stop()
+            self.guardian.reset_stop()
+            self._stopped.clear()
+            self.overlay.set_pill("Ready", True)
+
     def request_shutdown(self):
         """Shut down from a thread other than the serving thread."""
         try:
@@ -189,6 +198,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             "/cursor/move": server.overlay.move,
             "/pill": server.overlay.set_pill,
             "/stop": server.stop_actions,
+            "/resume": server.resume_actions,
         }
         if self.path in callbacks:
             callbacks[self.path](**body)
