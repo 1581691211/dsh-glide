@@ -21,6 +21,28 @@ ACTION_METHODS = frozenset({
 })
 
 
+def _action_summary(method, arguments, x, y):
+    point = f"({x}, {y})"
+    if method == "move":
+        return f"Move {point}"
+    if method in ("click", "double_click", "down", "up"):
+        label = {"click": "Click", "double_click": "Double click",
+                 "down": "Press", "up": "Release"}[method]
+        return f"{label} {arguments.get('button', 'left')} {point}"
+    if method == "scroll":
+        direction = "horizontal" if arguments.get("horizontal") else "vertical"
+        return f"Scroll {direction} {arguments['amount']} {point}"
+    if method == "hotkey":
+        keys = arguments["keys"]
+        if isinstance(keys, (list, tuple)):
+            keys = "+".join(str(key).upper() for key in keys)
+        return f"Hotkey {keys}"
+    if method == "type_text":
+        text = str(arguments["text"])
+        return f"Type text ({len(text)} chars): {text[:60]}{'…' if len(text) > 60 else ''}"
+    return f"Selection {arguments['operation']}"
+
+
 class CompanionServer(ThreadingHTTPServer):
     """Own a companion session. Construct on the main thread for Tk."""
 
@@ -93,7 +115,17 @@ class CompanionServer(ThreadingHTTPServer):
                     x, y = self.overlay.cursor or (0, 0)
                 integer(x, "x")
                 integer(y, "y")
-                decision = self.guardian.check(x, y, timeout)
+                check = self.guardian.check
+                summary = _action_summary(method, arguments, x, y)
+                # Older guardian implementations and test doubles may still
+                # expose the original three-argument signature. Bind before
+                # calling so an internal TypeError cannot replay a decision.
+                try:
+                    inspect.signature(check).bind(x, y, timeout, summary=summary)
+                except (TypeError, ValueError):
+                    decision = check(x, y, timeout)
+                else:
+                    decision = check(x, y, timeout, summary=summary)
                 if decision != "approved":
                     return {"ok": False, "decision": decision}
                 if trust_seconds:

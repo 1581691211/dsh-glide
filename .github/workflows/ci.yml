@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    name: Windows Test Suite (Node 22 + Python 3.12)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python companion dependencies
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Syntax check Node plugin
+        run: npm run check
+
+      - name: Run Python companion tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Run Node DSL & Cordis plugin tests
+        run: node --test tests/dsl.test.mjs tests/plugin.test.mjs

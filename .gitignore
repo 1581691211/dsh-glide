@@ -8,3 +8,6 @@ Thumbs.db
 .env
 dist/
 coverage/
+preview_qa.png
+*.tgz
+

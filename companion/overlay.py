@@ -1,7 +1,5 @@
 """Desktop annotations, task controls and a two-phase confirmation guardian."""
 
-import ctypes
-from ctypes import wintypes
 import queue
 import re
 import sys
@@ -9,85 +7,184 @@ import threading
 import time
 
 from .capture import desktop_bounds, enable_dpi_awareness, integer, number
-
-
-TRANSPARENT = "#ff00fe"
-
-
-def _window_handle(window):
-    user32 = ctypes.WinDLL("user32")
-    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-    user32.GetAncestor.restype = wintypes.HWND
-    window.update_idletasks()
-    return user32.GetAncestor(window.winfo_id(), 2)
-
-
-def _place_window(window, x, y, width, height, click_through=False):
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    hwnd = _window_handle(window)
-    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.GetWindowLongW.restype = wintypes.LONG
-    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
-    user32.SetWindowLongW.restype = wintypes.LONG
-    style = user32.GetWindowLongW(hwnd, -20) | 0x00000008 | 0x00000080
-    if click_through:
-        # LAYERED | TRANSPARENT | TOPMOST | TOOLWINDOW | NOACTIVATE
-        style |= 0x00080000 | 0x00000020 | 0x08000000
-    user32.SetWindowLongW(hwnd, -20, style)
-    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
-                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-    user32.SetWindowPos.restype = wintypes.BOOL
-    if not user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, width, height, 0x0010 | 0x0020):
-        raise ctypes.WinError(ctypes.get_last_error())
+from .layered import LayeredDesktop, LayeredWindow
+from .visuals import (ANNOTATION_MARGIN, render_box_annotation, render_cursor,
+                      render_guardian, render_pill, render_text_annotation)
 
 
 class TaskPill:
-    """Topmost task status window with a real, clickable Stop button."""
+    """Topmost glass task status window with a pulsing emblem and Stop control."""
 
-    # A task pill reports work in progress and must not outlive it, so a
-    # terminal status ("Stopped", "Ready") clears itself; a running status is
-    # shown with auto_hide=False until the plugin closes the task.
     HIDE_AFTER_MS = 6000
 
-    def __init__(self, root, on_stop):
-        import tkinter as tk
-
-        self.window = tk.Toplevel(root, bg="#202631")
-        self.window.withdraw()
-        self.window.overrideredirect(True)
-        self.window.attributes("-topmost", True)
+    def __init__(self, root, on_stop, desktop=None):
+        self.root = root
+        self._owns_desktop = desktop is None
+        if desktop is None:
+            desktop = LayeredDesktop()
+        self.window = LayeredWindow(desktop, on_click=lambda _: on_stop(), on_key=lambda _: on_stop())
         self._hide = None
-        self.label = tk.Label(self.window, text="DSH Glide", bg="#202631", fg="white",
-                              font=("Segoe UI", 11), padx=12)
-        self.label.pack(side="left", fill="both", expand=True)
-        tk.Button(self.window, text="Stop", command=on_stop, bg="#b52d3b", fg="white",
-                  relief="flat", padx=14).pack(side="right", fill="y")
+        self._frame = None
+        self._text = "DSH Glide"
+        self._confirming = False
+
+    def _tone(self):
+        text = self._text.casefold()
+        if "stopped" in text or "cancelled" in text or "timeout" in text:
+            return "stopped"
+        if "ready" in text or "approved" in text:
+            return "ready"
+        if self._confirming or "confirm" in text:
+            return "confirm"
+        return "working"
 
     def update(self, text, visible, auto_hide=True):
         self._cancel_hide()
-        self.label.configure(text=text)
+        self._cancel_frame()
+        self._text = text
         if not visible:
-            self.window.withdraw()
+            self.window.hide()
             return
-        self.window.deiconify()
-        width = max(240, min(600, self.window.winfo_reqwidth()))
-        # Position on the primary monitor, including when monitors have negative origins.
-        x = (self.window.winfo_screenwidth() - width) // 2
-        _place_window(self.window, x, 18, width, 40)
+        self._tick()
         if auto_hide:
-            self._hide = self.window.after(self.HIDE_AFTER_MS, self._auto_hide)
+            self._hide = self.root.after(self.HIDE_AFTER_MS, self._auto_hide)
+
+    def _tick(self):
+        self._frame = None
+        phase = (time.monotonic() % 1.15) / 1.15
+        image, hits = render_pill(self._text, self._tone(), phase, self.window.hover() == "stop")
+        x = (self.root.winfo_screenwidth() - image.width) // 2
+        self.window.present(image, x, 9, hits)
+        self._frame = self.root.after(50, self._tick)
+
+    def set_confirming(self, confirming):
+        self._confirming = confirming
 
     def _auto_hide(self):
         self._hide = None
-        self.window.withdraw()
+        self._cancel_frame()
+        self.window.hide()
+
+    def _cancel_frame(self):
+        if self._frame is not None:
+            self.root.after_cancel(self._frame)
+            self._frame = None
 
     def _cancel_hide(self):
         if self._hide is not None:
-            try:
-                self.window.after_cancel(self._hide)
-            except Exception:
-                pass
+            self.root.after_cancel(self._hide)
             self._hide = None
+
+    def destroy(self):
+        self._cancel_hide()
+        self._cancel_frame()
+        self.window.destroy()
+        if self._owns_desktop:
+            self.window.desktop.close()
+
+
+class GhostCursor:
+    """A click-through pointer with a cubic glide and confirmation pulse."""
+
+    def __init__(self, root, desktop):
+        self.root = root
+        self.window = LayeredWindow(desktop, click_through=True)
+        self.position = None
+        self._target = None
+        self._start = None
+        self._started = 0.0
+        self._frame = None
+        self._confirming = False
+        self._idle_image, self._hotspot = render_cursor()
+        self._last_image = None
+
+    def _cancel_frame(self):
+        if self._frame is not None:
+            self.root.after_cancel(self._frame)
+            self._frame = None
+
+    def move(self, x, y):
+        self._cancel_frame()
+        self._target = (x, y)
+        self._start = self.position or self._target
+        self._started = time.monotonic()
+        self._tick()
+
+    def set_confirming(self, confirming):
+        if self._confirming != confirming:
+            self._confirming = confirming
+            self._pulse_started = time.monotonic()
+            if self._target is not None:
+                self._cancel_frame()
+                self._tick()
+
+    def _tick(self):
+        self._frame = None
+        now = time.monotonic()
+        progress = min(1.0, (now - self._started) / 0.15)
+        eased = 1 - (1 - progress) ** 3
+        self.position = tuple(a + (b - a) * eased for a, b in zip(self._start, self._target))
+        image = self._idle_image
+        if self._confirming:
+            phase = ((now - self._pulse_started) % 1.2) / 1.2
+            image, _ = render_cursor(phase)
+        x, y = (round(value - offset) for value, offset in zip(self.position, self._hotspot))
+        if image is self._last_image:
+            self.window.move(x, y)
+        else:
+            self.window.present(image, x, y)
+            self._last_image = image
+        if progress < 1 or self._confirming:
+            self._frame = self.root.after(16 if progress < 1 else 33, self._tick)
+
+    def destroy(self):
+        self._cancel_frame()
+        self.window.destroy()
+
+
+class GuardianPrompt:
+    """Interactive confirmation card with a deadline-driven countdown."""
+
+    def __init__(self, root, desktop, x, y, summary, progress, on_decide):
+        self.root = root
+        self.summary = summary
+        self._progress = progress
+        self._on_decide = on_decide
+        self._target = (x, y)
+        self._frame = None
+        self._bounds = desktop_bounds()
+        self.window = LayeredWindow(desktop, on_click=lambda hit: self._decide(hit == "confirm"),
+                                    on_key=lambda key: self._decide(key == "enter"))
+        try:
+            self._tick()
+        except Exception:
+            self.window.destroy()
+            raise
+
+    def _tick(self):
+        self._frame = None
+        image, hits = render_guardian(self.summary, self._progress(), self.window.hover())
+        left, top, width, height = self._bounds
+        x, y = self._target
+        px = max(left, min(x + 24, left + width - image.width))
+        py = max(top, min(y + 24, top + height - image.height))
+        self.window.present(image, px, py, hits)
+        self._frame = self.root.after(50, self._tick)
+
+    def _decide(self, approved):
+        # Hide and restore foreground before approval can release real input.
+        self._cancel_frame()
+        self.window.hide()
+        self._on_decide(approved)
+
+    def _cancel_frame(self):
+        if self._frame is not None:
+            self.root.after_cancel(self._frame)
+            self._frame = None
+
+    def destroy(self):
+        self._cancel_frame()
+        self.window.destroy()
 
 
 class Overlay:
@@ -103,6 +200,8 @@ class Overlay:
         self.pill = {"text": "DSH Glide", "visible": False}
         self.pill_auto_hide = True
         self.confirmation = None
+        self._confirmation_started = 0.0
+        self._confirmation_timeout = 30
         self._lock = threading.RLock()
         self._queue = queue.Queue()
         self._closed = False
@@ -116,22 +215,15 @@ class Overlay:
         self._tk = tk
         self.root = tk.Tk()
         self.root.withdraw()
-        self._left, self._top, width, height = desktop_bounds()
-        self._window = tk.Toplevel(self.root, bg=TRANSPARENT)
-        self._window.withdraw()
-        self._window.overrideredirect(True)
-        self._window.attributes("-topmost", True)
-        self._window.attributes("-transparentcolor", TRANSPARENT)
-        self._canvas = tk.Canvas(self._window, bg=TRANSPARENT, highlightthickness=0)
-        self._canvas.pack(fill="both", expand=True)
-        self._window.deiconify()
-        _place_window(self._window, self._left, self._top, width, height, click_through=True)
-        self._task_pill = TaskPill(self.root, lambda: self.on_stop())
+        self._left, self._top, self._width, self._height = desktop_bounds()
+        self._desktop = LayeredDesktop()
+        self._annotation_windows = []
+        self._ghost_cursor = GhostCursor(self.root, self._desktop)
+        self._task_pill = TaskPill(self.root, lambda: self.on_stop(), self._desktop)
         self._task_pill.update(**self.pill)
-        self._cursor_position = None
-        self._animation = None
         self._prompt = None
         self._prompt_after = None
+        self._gui_destroyed = False
         self.root.after(10, self._drain)
 
     def _post(self, callback, *args):
@@ -149,16 +241,30 @@ class Overlay:
             except Exception as exc:
                 print(f"Overlay error: {exc}", file=sys.stderr, flush=True)
             if self._closed:
-                self.root.destroy()
+                self._shutdown_gui()
                 return
         if self._closed:
-            self.root.destroy()
+            self._shutdown_gui()
         else:
             self.root.after(10, self._drain)
 
     def run(self):
         if not self.headless:
-            self.root.mainloop()
+            try:
+                self.root.mainloop()
+            finally:
+                self._shutdown_gui()
+
+    def _shutdown_gui(self):
+        if self._gui_destroyed:
+            return
+        self._gui_destroyed = True
+        self._remove_prompt()
+        self._task_pill.destroy()
+        self._ghost_cursor.destroy()
+        self._clear_annotations()
+        self._desktop.close()
+        self.root.destroy()
 
     def move(self, x, y):
         x, y = integer(x, "x"), integer(y, "y")
@@ -167,25 +273,7 @@ class Overlay:
             self._post(self._animate_cursor, x, y)
 
     def _animate_cursor(self, x, y):
-        target = (x - self._left, y - self._top)
-        if self._animation is not None:
-            self.root.after_cancel(self._animation)
-            self._animation = None
-        start = self._cursor_position or target
-        started = time.monotonic()
-
-        def frame():
-            progress = min(1.0, (time.monotonic() - started) / 0.15)
-            eased = 1 - (1 - progress) ** 3
-            px, py = (a + (b - a) * eased for a, b in zip(start, target))
-            self._cursor_position = (px, py)
-            self._canvas.delete("cursor")
-            self._canvas.create_polygon(px, py, px + 4, py + 23, px + 10, py + 13,
-                                        px + 20, py + 11, fill="#00c8ff", outline="white",
-                                        width=1, tags="cursor")
-            self._animation = self.root.after(16, frame) if progress < 1 else None
-
-        frame()
+        self._ghost_cursor.move(x, y)
 
     def annotate(self, kind, x, y, width=None, height=None, text=None, color="#00c8ff"):
         x, y = integer(x, "x"), integer(y, "y")
@@ -205,15 +293,35 @@ class Overlay:
             self._post(self._draw_annotation, annotation)
 
     def _draw_annotation(self, annotation):
-        x = annotation["x"] - self._left
-        y = annotation["y"] - self._top
+        x, y = annotation["x"] - ANNOTATION_MARGIN, annotation["y"] - ANNOTATION_MARGIN
         if annotation["kind"] == "box":
-            self._canvas.create_rectangle(x, y, x + annotation["width"], y + annotation["height"],
-                                          outline=annotation["color"], width=3, tags="annotation")
+            width, height = annotation["width"], annotation["height"]
+            # Only allocate the pixels within the virtual desktop, as the old
+            # full-screen canvas implicitly clipped anything beyond its bounds.
+            clip = (max(0, self._left - x), max(0, self._top - y),
+                    min(width + 2 * ANNOTATION_MARGIN, self._left + self._width - x),
+                    min(height + 2 * ANNOTATION_MARGIN, self._top + self._height - y))
+            if clip[0] >= clip[2] or clip[1] >= clip[3]:
+                return
+            image = render_box_annotation(width, height, annotation["color"], clip=clip)
+            x, y = x + clip[0], y + clip[1]
         else:
-            self._canvas.create_text(x, y, text=annotation["text"], fill=annotation["color"],
-                                     anchor="nw", font=("Segoe UI", 14, "bold"), tags="annotation")
-        self._canvas.tag_raise("cursor")
+            image = render_text_annotation(annotation["text"], annotation["color"])
+            if (x + image.width <= self._left or y + image.height <= self._top
+                    or x >= self._left + self._width or y >= self._top + self._height):
+                return
+        window = LayeredWindow(self._desktop, click_through=True)
+        try:
+            window.present(image, x, y)
+        except Exception:
+            window.destroy()
+            raise
+        self._annotation_windows.append(window)
+        # New annotations belong beneath the pointer and interactive surfaces.
+        self._ghost_cursor.window.raise_top()
+        self._task_pill.window.raise_top()
+        if self._prompt is not None:
+            self._prompt.window.raise_top()
 
     def clear(self):
         with self._lock:
@@ -221,7 +329,9 @@ class Overlay:
             self._post(self._clear_annotations)
 
     def _clear_annotations(self):
-        self._canvas.delete("annotation")
+        for window in self._annotation_windows:
+            window.destroy()
+        self._annotation_windows.clear()
 
     def set_pill(self, text=None, visible=None, auto_hide=None):
         if text is not None and not isinstance(text, str):
@@ -242,35 +352,44 @@ class Overlay:
     def _update_pill(self, state, auto_hide):
         self._task_pill.update(auto_hide=auto_hide, **state)
 
-    def show_confirmation(self, request_id, x, y, callback):
+    def show_confirmation(self, request_id, x, y, callback, summary="Allow action?"):
         with self._lock:
-            self.confirmation = {"id": request_id, "x": x, "y": y}
-            self._post(self._schedule_prompt, request_id, x, y, callback)
+            self.confirmation = {"id": request_id, "x": x, "y": y, "summary": summary}
+            self._confirmation_started = time.monotonic()
+            self._confirmation_timeout = 30
+            self._post(self._schedule_prompt, request_id, x, y, callback, summary)
 
-    def _schedule_prompt(self, request_id, x, y, callback):
+    def set_confirmation_timeout(self, request_id, timeout):
+        with self._lock:
+            if self.confirmation is not None and self.confirmation["id"] == request_id:
+                self._confirmation_started = time.monotonic()
+                self._confirmation_timeout = timeout
+
+    def _confirmation_progress(self, request_id):
+        with self._lock:
+            if (self.confirmation is None or self.confirmation["id"] != request_id
+                    or not self._confirmation_timeout):
+                return 0.0
+            elapsed = time.monotonic() - self._confirmation_started
+            return max(0.0, 1 - elapsed / self._confirmation_timeout)
+
+    def _schedule_prompt(self, request_id, x, y, callback, summary):
         self._remove_prompt()
-        self._prompt_after = self.root.after(160, self._show_prompt, request_id, x, y, callback)
+        with self._lock:
+            if self.confirmation is None or self.confirmation["id"] != request_id:
+                return
+        self._ghost_cursor.set_confirming(True)
+        self._task_pill.set_confirming(True)
+        self._prompt_after = self.root.after(160, self._show_prompt, request_id, x, y, callback, summary)
 
-    def _show_prompt(self, request_id, x, y, callback):
+    def _show_prompt(self, request_id, x, y, callback, summary):
         self._prompt_after = None
         with self._lock:
             if self.confirmation is None or self.confirmation["id"] != request_id:
                 return
-        tk = self._tk
-        prompt = self._prompt = tk.Toplevel(self.root, bg="#202631")
-        prompt.overrideredirect(True)
-        prompt.attributes("-topmost", True)
-        tk.Label(prompt, text="Allow action?", bg="#202631", fg="white", padx=8).pack(side="left")
-        tk.Button(prompt, text="Confirm", command=lambda: callback(request_id, True),
-                  bg="#16794d", fg="white", relief="flat").pack(side="left", padx=4, pady=4)
-        tk.Button(prompt, text="Cancel", command=lambda: callback(request_id, False)).pack(side="left", padx=4)
-        left, top, screen_width, screen_height = desktop_bounds()
-        width, height = prompt.winfo_reqwidth(), 42
-        prompt.update_idletasks()
-        width = max(240, prompt.winfo_reqwidth())
-        px = min(max(x + 24, left), left + screen_width - width)
-        py = min(max(y + 24, top), top + screen_height - height)
-        _place_window(prompt, px, py, width, height)
+        self._prompt = GuardianPrompt(self.root, self._desktop, x, y, summary,
+                                      lambda: self._confirmation_progress(request_id),
+                                      lambda approved: callback(request_id, approved))
 
     def hide_confirmation(self, request_id):
         with self._lock:
@@ -285,6 +404,8 @@ class Overlay:
         if self._prompt is not None:
             self._prompt.destroy()
             self._prompt = None
+        self._ghost_cursor.set_confirming(False)
+        self._task_pill.set_confirming(False)
 
     def close(self):
         with self._lock:
@@ -311,7 +432,7 @@ class Guardian:
         with self._condition:
             return self._pending is not None
 
-    def begin(self, x, y):
+    def begin(self, x, y, summary="Allow action?"):
         integer(x, "x")
         integer(y, "y")
         with self._condition:
@@ -325,7 +446,7 @@ class Guardian:
                 return request_id
             try:
                 self.overlay.move(x, y)
-                self.overlay.show_confirmation(request_id, x, y, self._decide)
+                self.overlay.show_confirmation(request_id, x, y, self._decide, summary=summary)
             except Exception:
                 self._pending = None
                 raise
@@ -337,6 +458,9 @@ class Guardian:
             if self._pending != request_id:
                 raise ValueError("confirmation request is not pending")
             try:
+                set_timeout = getattr(self.overlay, "set_confirmation_timeout", None)
+                if set_timeout is not None:
+                    set_timeout(request_id, timeout)
                 if not self._condition.wait_for(lambda: self._result is not None, timeout):
                     self._result = "timeout"
                 return self._result
@@ -345,9 +469,9 @@ class Guardian:
                 self._pending = None
                 self._result = None
 
-    def check(self, x, y, timeout=30):
+    def check(self, x, y, timeout=30, summary="Allow action?"):
         number(timeout, "timeout", 0, 300)
-        return self.wait(self.begin(x, y), timeout)
+        return self.wait(self.begin(x, y, summary=summary), timeout)
 
     def _resolve(self, result, request_id=None):
         with self._condition:

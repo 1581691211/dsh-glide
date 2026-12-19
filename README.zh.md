@@ -4,6 +4,8 @@
 
 [English README](./README.md)
 
+![DSH-Glide 逐像素 Alpha 视觉引擎预览](./docs/assets/visual-preview.png)
+
 ---
 
 ## 为什么做 DSH-Glide？

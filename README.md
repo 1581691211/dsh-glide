@@ -4,6 +4,8 @@
 
 [中文文档](./README.zh.md)
 
+![DSH-Glide Per-Pixel Alpha Visual Engine](./docs/assets/visual-preview.png)
+
 ---
 
 ## Why DSH-Glide?
