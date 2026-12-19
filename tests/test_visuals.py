@@ -27,7 +27,7 @@ class VisualRendererTests(unittest.TestCase):
     def test_cursor_renders_per_pixel_alpha_and_pulse(self):
         idle, hotspot = render_cursor(pulse=0.0)
         pulsing, hotspot2 = render_cursor(pulse=0.45, accent="#f59e0b")
-        self.assertEqual(idle.size, (96, 96))
+        self.assertEqual(idle.size, (112, 96))
         self.assertEqual(hotspot, hotspot2)
         self.assertTrue(_has_alpha_variance(idle))
         self.assertTrue(_has_alpha_variance(pulsing))

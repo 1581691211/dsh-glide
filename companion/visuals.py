@@ -15,6 +15,7 @@ TONES = {
     "confirm": "#fbbf24",
     "stopped": "#fb7185",
     "ready": "#34d399",
+    "listening": "#a78bfa",
 }
 
 
@@ -107,38 +108,95 @@ def _fit_text(text, size, width, bold=False):
     return text[:lo] + "…"
 
 
+def _rounded_polygon(points, radii, steps=10):
+    """Build a smooth polygon by replacing sharp vertices with quadratic Beziers."""
+    count = len(points)
+    result = []
+    for i in range(count):
+        prev_pt = points[(i - 1) % count]
+        curr_pt = points[i]
+        next_pt = points[(i + 1) % count]
+        radius = radii[i] if isinstance(radii, (list, tuple)) else radii
+        v1 = (prev_pt[0] - curr_pt[0], prev_pt[1] - curr_pt[1])
+        v2 = (next_pt[0] - curr_pt[0], next_pt[1] - curr_pt[1])
+        len1 = math.hypot(*v1) or 1.0
+        len2 = math.hypot(*v2) or 1.0
+        r = min(radius, len1 * 0.42, len2 * 0.42)
+        if r <= 0.05:
+            result.append(curr_pt)
+            continue
+        p1 = (curr_pt[0] + v1[0] / len1 * r, curr_pt[1] + v1[1] / len1 * r)
+        p2 = (curr_pt[0] + v2[0] / len2 * r, curr_pt[1] + v2[1] / len2 * r)
+        for s in range(steps + 1):
+            t = s / steps
+            inv = 1.0 - t
+            qx = inv * inv * p1[0] + 2 * inv * t * curr_pt[0] + t * t * p2[0]
+            qy = inv * inv * p1[1] + 2 * inv * t * curr_pt[1] + t * t * p2[1]
+            result.append((qx, qy))
+    return result
+
+
 @lru_cache(maxsize=8)
 def _cursor_base(accent):
-    surface = _Surface(96, 96)
-    body = [(34, 32), (37, 62), (44, 54), (51, 67), (57, 64),
-            (50, 51), (63, 48)]
-    shadow = _Surface(96, 96)
-    shadow.polygon([(x + 1, y + 3) for x, y in body], (0, 0, 0, 190))
-    surface.composite(shadow, blur=3)
-    halo = _Surface(96, 96)
-    halo.polygon(body, _rgba(accent, 210))
-    surface.composite(halo, blur=5)
-    surface.polygon(body, (244, 253, 255, 255))
-    surface.polygon([(38, 38), (40, 55), (44, 48), (52, 63), (53, 62),
-                     (46, 48), (56, 46)], _rgba(accent))
+    """Figma / Skydive collaborative pointer: sleek rounded arrow + mini Glide badge."""
+    width, height = 112, 96
+    surface = _Surface(width, height)
+    # Crisp, symmetric modern pointer without a clumsy stem; tip at (32, 32).
+    outer_pts = _rounded_polygon(
+        [(30.5, 30.2), (34.4, 56.2), (43.0, 48.2), (55.4, 45.2)],
+        [1.2, 3.0, 2.8, 3.0],
+        steps=10,
+    )
+    inner_pts = _rounded_polygon(
+        [(33.0, 33.4), (36.0, 52.2), (42.3, 46.2), (51.5, 44.0)],
+        [0.8, 2.0, 2.0, 2.0],
+        steps=10,
+    )
+    # Subtle top-left sheen facet for depth without visual clutter.
+    facet_pts = _rounded_polygon(
+        [(33.2, 33.8), (36.0, 51.6), (42.0, 46.0)],
+        [0.6, 1.6, 1.4],
+        steps=8,
+    )
+    pill_rect = (46, 51, 99, 71)
+
+    shadow = _Surface(width, height)
+    shadow.polygon([(x + 1.5, y + 3.0) for x, y in outer_pts], (0, 0, 0, 150))
+    shadow.rounded((pill_rect[0] + 1, pill_rect[1] + 2.5, pill_rect[2] + 1, pill_rect[3] + 2.5),
+                   10, (0, 0, 0, 145))
+    surface.composite(shadow, blur=3.2)
+
+    halo = _Surface(width, height)
+    halo.polygon(outer_pts, _rgba(accent, 115))
+    surface.composite(halo, blur=4.5)
+
+    # Pure white smooth border + luminous core fill.
+    surface.polygon(outer_pts, (255, 255, 255, 255))
+    surface.polygon(inner_pts, _rgba(accent, 255))
+    surface.polygon(facet_pts, (255, 255, 255, 58))
+
+    # Mini frosted "Glide" collaboration name pill at bottom-right.
+    surface.rounded(pill_rect, 10, (14, 22, 38, 236), _rgba(accent, 185), 1.1)
+    surface.ellipse((53, 58.6, 57.8, 63.4), fill=_rgba(accent, 255))
+    surface.text((62, 61.0), "Glide", 10, "#f8fafc", bold=True)
     return surface.finish()
 
 
 def render_cursor(pulse=0.0, accent="#22d3ee"):
-    """Return the luminous pointer and its pixel-accurate tip hotspot.
+    """Return the collaborative pointer and its pixel-accurate tip hotspot.
 
     A pulse of 0 is idle; positive values through 1 expand/fade the ring.
     """
-    hotspot = (34, 32)
+    hotspot = (32, 32)
     base = _cursor_base(accent)
     if pulse > 0:
         pulse = min(1.0, pulse)
-        radius = 8 + pulse * 21
+        radius = 7 + pulse * 20
         x, y = hotspot
-        ring = _Surface(96, 96)
+        ring = _Surface(base.width, base.height)
         ring.ellipse((x - radius, y - radius, x + radius, y + radius),
-                     outline=_rgba(accent, round(200 * (1 - pulse))), width=1.5)
-        surface = _Surface(96, 96)
+                     outline=_rgba(accent, round(210 * (1 - pulse))), width=1.6)
+        surface = _Surface(base.width, base.height)
         surface.composite(ring, blur=1.5)
         surface.composite(ring)
         image = surface.finish()
@@ -164,7 +222,7 @@ def _pill_base(text, tone, hover_stop):
     return surface.finish(), stop
 
 
-def render_pill(text, tone="working", phase=0.0, hover_stop=False):
+def render_pill(text, tone="working", phase=0.0, hover_stop=False, audio_level=None):
     """Render a glass task capsule with a four-bar animated emblem."""
     base, stop = _pill_base(text, tone, hover_stop)
     image = base.copy()
@@ -172,10 +230,15 @@ def render_pill(text, tone="working", phase=0.0, hover_stop=False):
     # Only the emblem is redrawn at animation speed; the glass and text are static.
     emblem = _Surface(42, 42)
     bars = _Surface(42, 42)
+    if audio_level is not None:
+        audio_level = max(0.0, min(1.0, audio_level))
     for i, base_height in enumerate((10, 19, 19, 10)):
         height = base_height + 5 * math.sin((phase * math.tau) + i * 1.05)
+        if audio_level is not None:
+            height = 4 + (height + 7) * audio_level
         x = 10 + 6 * i
-        bars.rounded((x, 21 - height / 2, x + 3.5, 21 + height / 2), 2, _rgba(accent))
+        color = "#67e8f9" if tone == "listening" and i in (1, 2) else accent
+        bars.rounded((x, 21 - height / 2, x + 3.5, 21 + height / 2), 2, _rgba(color))
     emblem.composite(bars, blur=3)
     emblem.composite(bars)
     image.alpha_composite(emblem.finish(), (14, 11))
@@ -255,26 +318,27 @@ def render_text_annotation(text, color):
 
 def render_preview_sheet(path):
     """Export a QA sheet of every renderer over both dark and light backgrounds."""
-    width, height = 1040, 710
+    width, height = 1040, 770
     sheet = Image.new("RGBA", (width, height), "#101823")
     draw = ImageDraw.Draw(sheet)
     draw.text((28, 20), "DSH Glide  /  Visual engine", font=_font(24, True, 1), fill="#f1f5f9")
-    draw.text((29, 58), "Per-pixel alpha · light and dark surface checks", font=_font(14, False, 1), fill="#9aacbf")
+    draw.text((29, 58), "Per-pixel alpha · Figma/Skydive cursor · light and dark checks", font=_font(14, False, 1), fill="#9aacbf")
     for left, colors in ((24, ("#e8edf3", "#cfd9e3")), (532, ("#172231", "#202d3d"))):
-        for y in range(92, 692, 20):
+        for y in range(92, 752, 20):
             for x in range(left, left + 484, 20):
                 draw.rectangle((x, y, min(x + 19, left + 483), y + 19),
                                fill=colors[((x - left) // 20 + (y - 92) // 20) % 2])
         components = [
-            (render_cursor()[0], (20, 8)),
-            (render_cursor(.55)[0], (120, 8)),
+            (render_cursor()[0], (20, 4)),
+            (render_cursor(.50, TONES["confirm"])[0], (164, 4)),
             (render_pill("Working · 正在观察", "working", .2)[0], (18, 96)),
-            (render_pill("Awaiting confirmation", "confirm", .6, True)[0], (18, 157)),
-            (render_pill("Ready", "ready", .4)[0], (18, 218)),
-            (render_pill("Stopped", "stopped", .8)[0], (18, 279)),
-            (render_guardian("Click left (580, 292)", .68, "confirm")[0], (18, 342)),
-            (render_box_annotation(270, 78, TONES["working"]), (18, 490)),
-            (render_text_annotation("目标区域 · Target", TONES["ready"]), (36, 468)),
+            (render_pill("Listening… 正在聆听", "listening", .45, False, audio_level=0.75)[0], (18, 156)),
+            (render_pill("Awaiting confirmation", "confirm", .6, True)[0], (18, 216)),
+            (render_pill("Ready", "ready", .4)[0], (18, 276)),
+            (render_pill("Stopped", "stopped", .8)[0], (18, 336)),
+            (render_guardian("Click left (580, 292)", .68, "confirm")[0], (18, 400)),
+            (render_box_annotation(270, 78, TONES["working"]), (18, 550)),
+            (render_text_annotation("目标区域 · Target", TONES["ready"]), (36, 528)),
         ]
         for image, (x, y) in components:
             sheet.alpha_composite(image, (left + x, 92 + y))

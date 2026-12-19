@@ -125,6 +125,15 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
+## Voice Input (Offline & Cloud STT)
+
+Click the **microphone** button next to the **Glide** pill in the DSH composer to speak directly into your conversation:
+- **Zero-dependency Windows capture**: Pure Win32 `winmm.dll` 16 kHz mono PCM recording with live RMS audio level driving the 4-bar frosted `TaskPill` waveform.
+- **Pluggable transcription**:
+  - **Offline local**: Uses `faster-whisper` automatically (set `GLIDE_WHISPER_MODEL=small` or a local model directory; optionally set `HF_ENDPOINT` for mirror acceleration).
+  - **OpenAI-compatible API**: Set `GLIDE_STT_URL` (e.g. `https://api.openai.com/v1/audio/transcriptions`) and `GLIDE_STT_KEY` (+ optional `GLIDE_STT_MODEL`) for zero-download cloud transcription.
+- **Native composer injection**: Inserts transcripts directly at the cursor via DSH's `inputActions.captureInsertion()` / `insertText()`, with automatic clipboard fallback.
+
 ## Requirements
 
 - **OS**: Windows 10 / 11
@@ -133,8 +142,8 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ## Roadmap
 
-- [x] **Phase 1**: Transparent Win32 click-through overlay, virtual cursor, TaskPill, Guardian two-phase confirmation, `InputGuard` `SendInput`, DSH Cordis plugin & composer pill
-- [ ] **Phase 2**: Global push-to-talk voice trigger (offline `faster-whisper` STT + automatic screen snapshot injection into DSH)
+- [x] **Phase 1**: Transparent Win32 click-through overlay, virtual cursor, TaskPill, Guardian two-phase confirmation + session trust window, `InputGuard` `SendInput`, DSH Cordis plugin & composer pill
+- [x] **Phase 2**: Skydive-grade per-pixel alpha Win32 visual engine (Figma/Skydive collaborative cursor, frosted glass TaskPill & Guardian cards) + pluggable Win32 voice capture & STT composer injection
 - [ ] **Phase 3**: Session action timeline replay & `dsh-market` release
 
 ## License

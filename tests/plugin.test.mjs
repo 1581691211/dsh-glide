@@ -28,7 +28,7 @@ function mockContext(services = ['tools', 'webServer']) {
       // Mirrors DSH's real ToolRunContext: Agent is `{ id }`.
       return tools.get(`glide_${name}`).execute(args, { agent: { id }, signal })
     },
-    async route(operation, { method = operation === 'state' ? 'GET' : 'POST', id = 'a', body = {}, peer } = {}) {
+    async route(operation, { method = operation === 'state' || operation === 'voice/status' ? 'GET' : 'POST', id = 'a', body = {}, peer } = {}) {
       const path = `/dsh-glide/${operation}`
       const req = Readable.from(method === 'POST' ? [JSON.stringify(body)] : [])
       req.method = method
@@ -65,7 +65,7 @@ test('mock routes authorize, enforce methods, and isolate session opt-in without
   const host = mockContext()
   t.after(() => host.dispose())
   apply(host.ctx, { companion })
-  assert.equal(host.routes.size, 4)
+  assert.equal(host.routes.size, 7)
   assert.equal(host.tools.size, 4)
   for (const tool of host.tools.values()) {
     assert.equal(tool.parameters.type, 'object')
@@ -270,4 +270,38 @@ test('glide_observe attaches inline image block for real Agent { id } via sessio
     { provider: 'p-default', model: 'm-text-only' },
     { provider: 'p-session', model: 'm-vision' },
   ])
+})
+
+test('voice routes start/status/stop against live dry-run companion and optionally autoSend via sessionController', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  const prompted = []
+  host.ctx.sessionController = {
+    async prompt(req) {
+      prompted.push(req)
+      return { accepted: true }
+    },
+  }
+  apply(host.ctx, { companion })
+
+  const idle = await host.route('voice/status')
+  assert.equal(idle.status, 200)
+  assert.equal(idle.recording, false)
+
+  const started = await host.route('voice/start', { body: { language: 'zh' } })
+  assert.equal(started.status, 200)
+  assert.equal(started.recording, true)
+
+  const live = await host.route('voice/status')
+  assert.equal(live.status, 200)
+  assert.equal(live.recording, true)
+
+  const stopped = await host.route('voice/stop', { body: { autoSend: true } })
+  assert.equal(stopped.status, 200)
+  assert.equal(stopped.ok, true)
+  assert.match(stopped.text, /dry-run/)
+  assert.equal(stopped.sent, true)
+  assert.equal(prompted.length, 1)
+  assert.equal(prompted[0].sessionId, 'a')
+  assert.equal(prompted[0].content[0].text, stopped.text)
 })

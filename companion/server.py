@@ -13,6 +13,7 @@ from . import __version__
 from .capture import capture, integer, number
 from .executor import InputController, InputStopped
 from .overlay import Guardian, GuardianBusy, Overlay
+from .voice import VoiceBusy, VoiceCancelled, VoiceEngine, VoiceIdle
 
 
 ACTION_METHODS = frozenset({
@@ -69,7 +70,9 @@ class CompanionServer(ThreadingHTTPServer):
         super().__init__((host, port), CompanionHandler)
         try:
             self.controller = InputController(dry_run=dry_run)
-            self.overlay = Overlay(headless=headless, on_stop=self.stop_actions)
+            self.voice = VoiceEngine(dry_run=dry_run)
+            self.overlay = Overlay(headless=headless, on_stop=self.stop_actions,
+                                   audio_level=lambda: self.voice.level)
             self.guardian = Guardian(overlay=self.overlay)
         except Exception:
             self.server_close()
@@ -162,10 +165,28 @@ class CompanionServer(ThreadingHTTPServer):
             self.controller.request_stop()
             self.guardian.stop()
             try:
-                self.controller.release_all()
+                try:
+                    self.voice.cancel()
+                finally:
+                    self.controller.release_all()
             finally:
                 self.overlay.clear()
                 self.overlay.set_pill("Stopped", True, True)
+
+    def voice_start(self, language=None):
+        with self._stop_lock:
+            if self._stopped.is_set():
+                raise VoiceBusy("companion is stopped")
+            self.voice.start(language=language,
+                             on_started=lambda: self.overlay.set_pill("Listening...", True, False))
+        return {"ok": True, "recording": True}
+
+    def voice_stop(self):
+        result = self.voice.stop(
+            on_transcribing=lambda: self.overlay.set_pill("Transcribing...", True, False),
+            on_finished=lambda: self.overlay.set_pill(visible=False),
+        )
+        return {"ok": True, **result}
 
     def clear_trust(self, session=None):
         if session is not None and not isinstance(session, str):
@@ -188,10 +209,13 @@ class CompanionServer(ThreadingHTTPServer):
     def request_shutdown(self):
         """Shut down from a thread other than the serving thread."""
         try:
-            self.stop_actions()
+            with self._stop_lock:
+                try:
+                    self.stop_actions()
+                finally:
+                    self.overlay.close()
+                    self.shutdown_event.set()
         finally:
-            self.overlay.close()
-            self.shutdown_event.set()
             self.shutdown()
 
 
@@ -245,7 +269,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
         try:
             body = self._body()
             status, result = self._dispatch(body)
-        except GuardianBusy as exc:
+        except (GuardianBusy, VoiceBusy, VoiceIdle, VoiceCancelled) as exc:
             status, result = 409, {"ok": False, "error": str(exc)}
         except (TypeError, ValueError) as exc:
             status, result = 400, {"ok": False, "error": str(exc)}
@@ -260,6 +284,12 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return 200, {"ok": True, **capture(**body)}
         if self.path == "/action":
             return 200, server.action(**body)
+        if self.path == "/voice/start":
+            return 200, server.voice_start(**body)
+        if self.path == "/voice/stop":
+            return 200, server.voice_stop(**body)
+        if self.path == "/voice/status":
+            return 200, {"ok": True, **server.voice.status(**body)}
         if self.path == "/guardian/decision":
             decision = body.get("decision")
             if decision not in ("approve", "cancel"):

@@ -124,6 +124,15 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
+## 语音输入（离线 & 云端双引擎）
+
+点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可直接语音说话：
+- **零额外依赖原生录音**：基于 Windows `winmm.dll` 的 16 kHz 单声道录音，实时音量电平驱动顶部玻璃 `TaskPill` 4 柱声纹跃动。
+- **可插拔转写引擎**：
+  - **本地离线**：自动调用 `faster-whisper`（可通过环境变量 `GLIDE_WHISPER_MODEL` 指定模型名或本地目录，国内可配 `HF_ENDPOINT` 镜像）。
+  - **OpenAI 兼容接口**：配置 `GLIDE_STT_URL` 与 `GLIDE_STT_KEY`（可选 `GLIDE_STT_MODEL`）即可零模型下载秒级转写。
+- **无缝回填输入框**：优先通过 DSH 官方 `inputActions.captureInsertion()` / `insertText()` 直接插入到光标处，异常时自动退回剪贴板提示。
+
 ## 环境要求
 
 - **系统**：Windows 10 / 11
@@ -132,8 +141,8 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ## 路线图
 
-- [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
-- [ ] **Phase 2**：全局快捷键语音呼出（离线 `faster-whisper` 转写 + 自动附带当前屏幕快照注入 DSH）
+- [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认与信任窗口、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
+- [x] **Phase 2**：Skydive 级逐像素 Alpha 视觉引擎（Figma 风格协作光标、磨砂玻璃胶囊与 Guardian 浮卡）+ Win32 原生录音与可插拔离线/云端语音转写回填
 - [ ] **Phase 3**：操作审计时间轴回放与 `dsh-market` 正式上架
 
 ## 开源协议

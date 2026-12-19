@@ -17,7 +17,7 @@ class TaskPill:
 
     HIDE_AFTER_MS = 6000
 
-    def __init__(self, root, on_stop, desktop=None):
+    def __init__(self, root, on_stop, desktop=None, audio_level=None):
         self.root = root
         self._owns_desktop = desktop is None
         if desktop is None:
@@ -27,6 +27,7 @@ class TaskPill:
         self._frame = None
         self._text = "DSH Glide"
         self._confirming = False
+        self._audio_level = audio_level
 
     def _tone(self):
         text = self._text.casefold()
@@ -34,6 +35,8 @@ class TaskPill:
             return "stopped"
         if "ready" in text or "approved" in text:
             return "ready"
+        if "listening" in text:
+            return "listening"
         if self._confirming or "confirm" in text:
             return "confirm"
         return "working"
@@ -52,7 +55,9 @@ class TaskPill:
     def _tick(self):
         self._frame = None
         phase = (time.monotonic() % 1.15) / 1.15
-        image, hits = render_pill(self._text, self._tone(), phase, self.window.hover() == "stop")
+        tone = self._tone()
+        level = self._audio_level() if tone == "listening" and self._audio_level is not None else None
+        image, hits = render_pill(self._text, tone, phase, self.window.hover() == "stop", audio_level=level)
         x = (self.root.winfo_screenwidth() - image.width) // 2
         self.window.present(image, x, 9, hits)
         self._frame = self.root.after(50, self._tick)
@@ -190,9 +195,10 @@ class GuardianPrompt:
 class Overlay:
     """Thread-safe facade. Tk is created and run only on the owning thread."""
 
-    def __init__(self, headless=False, on_stop=None):
+    def __init__(self, headless=False, on_stop=None, audio_level=None):
         self.headless = headless
         self.on_stop = on_stop or (lambda: None)
+        self._audio_level = audio_level
         self.cursor = None
         self.annotations = []
         # Hidden until stop/resume reports something: simply spawning the
@@ -219,7 +225,8 @@ class Overlay:
         self._desktop = LayeredDesktop()
         self._annotation_windows = []
         self._ghost_cursor = GhostCursor(self.root, self._desktop)
-        self._task_pill = TaskPill(self.root, lambda: self.on_stop(), self._desktop)
+        self._task_pill = TaskPill(self.root, lambda: self.on_stop(), self._desktop,
+                                   audio_level=self._audio_level)
         self._task_pill.update(**self.pill)
         self._prompt = None
         self._prompt_after = None
