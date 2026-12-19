@@ -141,7 +141,7 @@ class CursorSpeedTests(unittest.TestCase):
                 post.assert_called_with(overlay._animate_cursor, 3, 4, duration)
                 self.assertEqual(overlay.cursor, (3, 4))
             overlay.move(4, 5)
-            post.assert_called_with(overlay._animate_cursor, 4, 5, 0.11)
+            post.assert_called_with(overlay._animate_cursor, 4, 5, CURSOR_SPEEDS["normal"])
         for invalid in ("warp", [], 0):
             with self.assertRaises(ValueError):
                 overlay.move(1, 2, speed=invalid)
@@ -150,11 +150,42 @@ class CursorSpeedTests(unittest.TestCase):
     @patch("companion.overlay.LayeredWindow")
     def test_instant_move_finishes_without_scheduling_animation(self, window):
         root = Mock()
-        cursor = GhostCursor(root, Mock())
+        desktop = Mock()
+        desktop.cursor_position.return_value = None
+        window.return_value.desktop = desktop
+        window.return_value.visible = True
+        cursor = GhostCursor(root, desktop)
         cursor.move(1, 2, 0)
         cursor.move(100, 200, 0)
         self.assertEqual(cursor.position, (100, 200))
         root.after.assert_not_called()
+
+    @patch("companion.overlay.LayeredWindow")
+    def test_first_move_glides_from_os_cursor_and_pulses_then_hides(self, window):
+        root = Mock()
+        desktop = Mock()
+        desktop.cursor_position.return_value = (10, 20)
+        win = window.return_value
+        win.desktop = desktop
+        win.visible = False
+        cursor = GhostCursor(root, desktop)
+        cursor.move(300, 400, 0.12)
+        self.assertEqual(cursor._start, (10.0, 20.0))
+        win.present.assert_called()
+        win.raise_top.assert_called()
+        self.assertTrue(root.after.called)
+
+        win.visible = True
+        cursor.pulse()
+        self.assertIsNotNone(cursor._click_pulse_started)
+
+        cursor.hide()
+        win.hide.assert_called_once()
+        self.assertIsNone(cursor.position)
+        win.visible = False
+        win.present.reset_mock()
+        cursor.move(50, 60, 0)
+        win.present.assert_called_once()
 
 
 class BatchHTTPTests(unittest.TestCase):
@@ -184,9 +215,11 @@ class BatchHTTPTests(unittest.TestCase):
             {"kind": "action", "method": "click"},
             {"kind": "clear"},
         ]
-        with patch.object(self.server.overlay, "move", wraps=self.server.overlay.move) as move:
+        with patch.object(self.server.overlay, "move", wraps=self.server.overlay.move) as move, \
+                patch.object(self.server.overlay, "pulse_cursor", wraps=self.server.overlay.pulse_cursor) as pulse:
             status, result = self.post("/batch", {"guardian": "auto", "commands": commands})
             move.assert_called_once_with(7, 8, speed="fast")
+            pulse.assert_called_once()
         self.assertEqual((status, result), (200, {"ok": True, "completed": 6, "total": 6}))
         self.assertEqual(self.server.controller.events[0], ("move", 7, 8))
         self.assertEqual(len(self.server.controller.events), 3)

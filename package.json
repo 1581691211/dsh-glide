@@ -1,8 +1,20 @@
 {
   "name": "dsh-glide",
-  "version": "0.4.0",
-  "description": "Skydive-inspired transparent canvas annotation, virtual cursor & Guardian-protected computer use plugin for DeepSeek Harness (DSH).",
+  "version": "0.4.1",
+  "description": "Windows desktop observation, UIA grounding, transparent canvas annotations, smooth virtual cursor, cross-window batch control, and voice input plugin for DeepSeek Harness (DSH).",
   "license": "MIT",
+  "author": "1581691211",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/1581691211/dsh-glide.git"
+  },
+  "homepage": "https://github.com/1581691211/dsh-glide#readme",
+  "bugs": {
+    "url": "https://github.com/1581691211/dsh-glide/issues"
+  },
+  "os": [
+    "win32"
+  ],
   "type": "module",
   "main": "./lib/index.js",
   "exports": {

@@ -4,11 +4,71 @@ import ctypes
 from ctypes import wintypes
 from collections import deque
 from threading import Event, RLock
+import time
 
 from .capture import desktop_bounds, enable_dpi_awareness, integer
+from .layered import _bind, _checked
 
 
 GLIDE_EXTRA_INFO = 0x474C4944
+
+
+def _clipboard_utf16(text):
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    if "\0" in text:
+        raise ValueError("clipboard text cannot contain NUL characters")
+    return text.encode("utf-16-le") + b"\0\0"
+
+
+def _write_clipboard_utf16(payload):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    hwnd, handle = wintypes.HWND, wintypes.HANDLE
+    create = _bind(user, "CreateWindowExW", hwnd, wintypes.DWORD, wintypes.LPCWSTR,
+                   wintypes.LPCWSTR, wintypes.DWORD, *([ctypes.c_int] * 4),
+                   hwnd, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p)
+    destroy = _bind(user, "DestroyWindow", wintypes.BOOL, hwnd)
+    open_clipboard = _bind(user, "OpenClipboard", wintypes.BOOL, hwnd)
+    empty = _bind(user, "EmptyClipboard", wintypes.BOOL)
+    set_data = _bind(user, "SetClipboardData", handle, wintypes.UINT, handle)
+    close = _bind(user, "CloseClipboard", wintypes.BOOL)
+    allocate = _bind(kernel, "GlobalAlloc", handle, wintypes.UINT, ctypes.c_size_t)
+    lock = _bind(kernel, "GlobalLock", ctypes.c_void_p, handle)
+    unlock = _bind(kernel, "GlobalUnlock", wintypes.BOOL, handle)
+    free = _bind(kernel, "GlobalFree", handle, handle)
+
+    # EmptyClipboard requires a non-NULL owner before SetClipboardData.
+    # A message-only window supplies one without stealing focus.
+    owner = _checked(create(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None))
+    memory = None
+    try:
+        memory = _checked(allocate(0x0002, len(payload)))  # GMEM_MOVEABLE
+        pointer = _checked(lock(memory))
+        try:
+            ctypes.memmove(pointer, payload, len(payload))
+        finally:
+            ctypes.set_last_error(0)
+            if not unlock(memory) and ctypes.get_last_error():
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        # The clipboard may be held briefly by another application.
+        for attempt in range(10):
+            if open_clipboard(owner):
+                break
+            if attempt == 9:
+                raise ctypes.WinError(ctypes.get_last_error())
+            time.sleep(.02)
+        try:
+            _checked(empty())
+            _checked(set_data(13, memory))  # CF_UNICODETEXT
+            memory = None  # ownership transferred to Windows
+        finally:
+            _checked(close())
+    finally:
+        if memory:
+            free(memory)
+        destroy(owner)
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -246,6 +306,16 @@ class InputController:
             finally:
                 for code in reversed(pressed):
                     self.guard.release("key", code)
+
+    def paste_text(self, text):
+        payload = _clipboard_utf16(text)
+        with self._lock:
+            self._check_stop()
+            if self.dry_run:
+                self.events.append(("paste_text", text))
+                return
+            _write_clipboard_utf16(payload)
+            self.hotkey(["ctrl", "v"])
 
     def selection(self, operation):
         if not isinstance(operation, str) or operation not in ("copy", "cut", "paste"):

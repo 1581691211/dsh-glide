@@ -65,7 +65,7 @@ test('mock routes authorize, enforce methods, and isolate session opt-in without
   const host = mockContext()
   t.after(() => host.dispose())
   apply(host.ctx, { companion })
-  assert.equal(host.routes.size, 7)
+  assert.equal(host.routes.size, 9)
   assert.equal(host.tools.size, 4)
   for (const tool of host.tools.values()) {
     assert.equal(tool.parameters.type, 'object')
@@ -74,7 +74,7 @@ test('mock routes authorize, enforce methods, and isolate session opt-in without
   }
   const start = await host.route('state')
   assert.equal(start.enabled, false)
-  assert.equal(start.guardian, 'confirm')
+  assert.equal(start.guardian, 'auto')
   assert.equal(start.running, false)
   assert.equal((await host.call('control', { commands: 'click' })).ok, false)
   assert.equal((await host.route('toggle', { method: 'GET' })).status, 405)
@@ -200,10 +200,10 @@ test('guardianTrustSeconds accepts whole seconds and rejects anything else', asy
   assert(host.tools.size > 0)
 })
 
-test('default guardian confirms instead of executing automatically, and unload cancels it', async t => {
+test('explicit confirm guardian waits for approval and unload cancels it', async t => {
   const host = mockContext()
   t.after(() => host.dispose())
-  apply(host.ctx, { enabled: true, companion })
+  apply(host.ctx, { enabled: true, guardian: 'confirm', companion })
   const pending = host.call('control', { commands: 'click 10,10' })
   let state
   for (let i = 0; i < 100; i++) {
@@ -384,4 +384,85 @@ test('glide_observe returns structured observation_id & UIA metadata and glide_c
   })
   assert.equal(stale.ok, false)
   assert.match(String(stale.reason ?? stale.error ?? ''), /stale|observation/i)
+})
+
+test('default auto mode runs cross-window paste & includeWindows without confirmation, and T2-T5 voice hardening works', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  const prompted = []
+  const queueOps = []
+  let promptMode = 'ok'
+  host.ctx.sessionController = {
+    async prompt(req) {
+      if (promptMode === 'network') throw new Error('network timeout connecting upstream')
+      if (promptMode === 'busy') throw new Error('session busy 409')
+      prompted.push(req)
+      return { accepted: true }
+    },
+    async updateQueue(req) {
+      queueOps.push(req)
+      return { ok: true }
+    },
+  }
+  apply(host.ctx, { enabled: true, companion })
+
+  // T5: offline companion returns structured companion_offline errorCode and logs audit.
+  const offline = await host.route('voice/stop', { id: 'v', body: { autoSend: true } })
+  assert.equal(offline.ok, false)
+  assert.equal(offline.errorCode, 'companion_offline')
+
+  // Default auto mode runs paste_text + high-risk hotkey smoothly with zero confirmation prompts.
+  const obs = await host.call('observe', { scale: 0.25, includeWindows: true }, 'v')
+  assert.equal(obs.ok, true)
+  assert(Array.isArray(obs.windows))
+  const pasted = await host.call('control', { commands: 'paste "你好\\n世界"; hotkey ctrl+enter' }, 'v')
+  assert.equal(pasted.ok, true)
+  assert.equal(pasted.completed, 2)
+
+  // T2 + T3: voice steer send + 1.5s idempotent dedupe reuses requestId.
+  assert.equal((await host.route('voice/start', { id: 'v', body: { language: 'zh' } })).recording, true)
+  const first = await host.route('voice/stop', { id: 'v', body: { autoSend: true, mode: 'steer' } })
+  assert.equal(first.ok, true)
+  assert.equal(first.sent, true)
+  assert.equal(first.mode, 'steer')
+  assert.equal(prompted.length, 1)
+  assert.equal(prompted[0].mode, 'steer')
+
+  assert.equal((await host.route('voice/start', { id: 'v', body: { language: 'zh' } })).recording, true)
+  const dup = await host.route('voice/stop', { id: 'v', body: { autoSend: true, mode: 'steer' } })
+  assert.equal(dup.ok, true)
+  assert.equal(dup.deduped, true)
+  assert.equal(dup.requestId, first.requestId)
+  assert.equal(prompted.length, 1)
+
+  // T3: queue edit/remove/steer passthrough.
+  const qRes = await host.route('voice/queue', { id: 'v', body: { action: 'remove', requestId: first.requestId } })
+  assert.equal(qRes.ok, true)
+  assert.equal(queueOps.length, 1)
+  assert.equal(queueOps[0].action, 'remove')
+
+  // T4: client insert conflict logs voice.insert.conflict into glide_session audit.
+  const conflict = await host.route('voice/audit', {
+    id: 'v',
+    body: { event: 'voice.insert.conflict', revision: 7, fallback: 'clipboard', ok: false },
+  })
+  assert.equal(conflict.ok, true)
+
+  // T5: distinct errorCodes for network vs busy failures (wait past 1.5s or use another session).
+  promptMode = 'network'
+  assert.equal((await host.route('voice/start', { id: 'v-net' })).recording, true)
+  const netFail = await host.route('voice/stop', { id: 'v-net', body: { autoSend: true } })
+  assert.equal(netFail.sent, false)
+  assert.equal(netFail.errorCode, 'network_error')
+
+  promptMode = 'busy'
+  assert.equal((await host.route('voice/start', { id: 'v-busy' })).recording, true)
+  const busyFail = await host.route('voice/stop', { id: 'v-busy', body: { autoSend: true } })
+  assert.equal(busyFail.sent, false)
+  assert.equal(busyFail.errorCode, 'session_busy')
+
+  const sessionState = await host.call('session', {}, 'v')
+  assert(sessionState.recentAudit.some(e => e.event === 'voice.insert.conflict' && e.revision === 7))
+  assert(sessionState.recentAudit.some(e => e.event === 'voice.prompt' && e.mode === 'steer'))
+  assert(sessionState.recentAudit.some(e => e.event === 'voice.prompt.deduped'))
 })

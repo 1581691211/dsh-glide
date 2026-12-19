@@ -14,12 +14,13 @@
 
 | 能力 | 传统 MCP 截图/点击 | **DSH-Glide** |
 |---|---|---|
-| 屏幕感知 | 整屏原图直传 | DPI 感知截屏 + 区域裁剪 + 缩放 + 可选坐标网格 |
-| “指给你看，不动鼠标” | 不支持 | **全屏透明点击穿透画布**（实时高亮框 + 标签批注） |
-| 鼠标安全感 | 毫无征兆抢占光标 | **平滑虚拟光标预演** + **Guardian 两阶段确认** |
+| 屏幕感知 | 整屏原图直传 | DPI 感知截屏 + Windows UIA 语义树（`@obsN:eM`）+ Chromium/Electron 自动 100px 标尺网格 |
+| “指给你看，不动鼠标” | 不支持 | **全屏透明点击穿透画布**（逐像素 Alpha 高亮框 + 标签批注） |
+| 光标可见与安全感 | 毫无征兆抢占光标 | **平滑虚拟光标与点击涟漪** + **物理接管暂停 / 全局双击 Esc 急停** + 可选 **Guardian 两阶段确认** |
+| 跨窗口操作速度 | 逐步往返延迟高 | 单次本地 `POST /batch`：`activate` 切窗、`click`、UTF-16 剪贴板 `paste`、`hotkey`，加 `observeAfter` 同回合验图 |
 | 急停与防卡键 | 异常中断易卡键 | **`InputGuard` 按下/抬起成对追踪** + 置顶 **TaskPill 急停** + 恢复机制 |
-| 桌面端开销 | 重型 Electron 壳 | 轻量原生 **Python 3 + Win32 Layered Window**（<300ms 启动） |
-| DSH 集成体验 | 手动配置外部服务 | 原生 **Cordis Bundle** + 输入框左侧胶囊开关（`conversation.input.left`） |
+| 桌面端开销 | 重型 Electron 壳 | 轻量原生 **Python 3 + Win32 Layered Window**（零运行时 npm 依赖） |
+| DSH 集成体验 | 手动配置外部服务 | 原生 **Cordis Bundle** + 输入框左侧胶囊开关与语音麦克风（`conversation.input.left`） |
 
 ---
 
@@ -51,10 +52,10 @@ flowchart LR
 
 在 DSH 输入框左侧点击 **Glide 桌面** 胶囊开启本会话权限后，模型即可调用 4 个精简工具：
 
-1. **`glide_observe`**：DPI 感知全屏/前台窗口截屏（默认 `jpeg` 质量 `82`、最长边 `1280`）+ 零依赖 **Windows UIA COM MTA 语义扫描**（默认 `uia: true`），返回 `observation_id`、`window` 身份、`frame`（`scale_x`/`scale_y`）及交互元素清单（`@obsN:eM`，自动屏蔽密码明文）。
+1. **`glide_observe`**：DPI 感知全屏/前台窗口截屏（默认 `jpeg` 质量 `82`、最长边 `1280`）+ 零依赖 **Windows UIA COM MTA 语义扫描**（默认 `uia: true`）。当 Chromium/Electron 窗口暴露的 UIA 控件 `<= 6` 个时自动叠加 100px 标尺网格（`grid: "auto"`），并支持 `includeWindows: true` 返回当前可见桌面窗口列表。输出 `observation_id`、`window` 身份、`frame`（`scale_x`/`scale_y`）及交互元素清单（`@obsN:eM`，自动屏蔽密码明文）。
 2. **`glide_annotate`**：在透明点击穿透覆层上画高亮框、写标注文字（`text X,Y` 使用**左上角 `nw` 锚点**，字高约 24px；若想贴在矩形框正上方请用 `框顶 Y - 28`）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
-3. **`glide_control`**：单写者本地 `POST /batch` 流水线（带 `command_id` 幂等与 `generation` 防漂移）。优先支持 UIA 语义指令（`invoke @obsN:eM`、`focus`、`set_value field="..." value="..."`，无 pattern 时自动安全回退坐标点击），同时完全兼容坐标 DSL。默认 5 分钟信任窗口下 `move`/`scroll`/`focus`/`selection copy` 零弹窗；删除/支付/提交等高风险操作始终独立本地确认。传入 `observeAfter: true` 可同回合带回稳定结果截图。
-4. **`glide_session`**：查询伴随服务健康状态、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
+3. **`glide_control`**：单写者本地 `POST /batch` 流水线（带 `command_id` 幂等与 `generation` 防漂移）。支持跨窗口 `activate`、UTF-16 剪贴板原子直贴 `paste`、UIA 语义指令（`invoke @obsN:eM`、`focus`、`set_value field="..." value="..."`，无 pattern 时自动安全回退坐标点击）及坐标 DSL。默认采用免打扰 `guardian: "auto"` 模式（带 120ms 虚拟光标滑行与青色点击涟漪，随时可通过晃动实体鼠标或双击 `Esc` 立即接管）；也可随时切换为 `guardian: "confirm"` 两阶段本地确认。传入 `observeAfter: true` 可同回合带回稳定结果截图。
+4. **`glide_session`**：查询伴随服务健康状态与最近审计时间线、更新置顶 `TaskPill` 文案、触发全局急停 `stop` 或恢复 `resume`。
 
 ---
 
@@ -63,29 +64,29 @@ flowchart LR
 告别冗长的嵌套 JSON，模型可用极简可读指令控制画布与桌面：
 
 ```text
+activate title="Antigravity"
 box 420,260,320,64 #00d4ff
 text 420,232 #00d4ff: 目标提交按钮
-move 580,292
+move 580,292 fast
 click left 580,292
-wait 200
-type Hello from DSH-Glide
-hotkey CTRL+S
-selection copy
+paste "支持多行与中文的长文本\n通过剪贴板 50ms 原子直贴！"
+hotkey CTRL+ENTER
 scroll -360
 clear
 ```
 
 ---
 
-## 安全与 Guardian 机制
+## 安全与接管机制
 
 - **按会话默认关闭**：需用户在 DSH 输入框胶囊中显式开启，模型才可调用桌面控制工具。
-- **两阶段确认（`guardian: "confirm"`）**：
-  1. 虚拟光标先平滑移动到目标坐标；
-  2. 目标旁弹出轻量 `Confirm / Cancel` 确认条；
-  3. 仅在用户放行后才真正触发 `SendInput`；并发重叠请求会被直接拒绝（`409 GuardianBusy`）。
-
-  每次 `/action` 都是独立请求，默认每次都要确认。把 `guardianTrustSeconds` 设为正整数（例如 `600`）后，**同一次经验证的窗口内（按会话）后续动作不再逐条弹条**，一批几十步的命令只点一次 `Confirm`；点击 TaskPill 的 **Stop** 或调用 `/stop` 会立刻清空该窗口。要完全零点击则切换 `guardian: "auto"`。
+- **默认丝滑免确认（`guardian: "auto"`），随时一键接管**：
+  - 默认整批动作零弹窗连续执行，配合 120ms 虚拟光标滑行、点击青色涟漪与顶部 `TaskPill` 实时状态指示。
+  - **物理接管与全局双击 `Esc`**：底层 Win32 钩子实时监听实体鼠标移动与全局双击 `Esc`，触发后毫秒级撤销执行权、隐藏虚拟光标并释放所有已按下按键。
+- **可选 Guardian 两阶段确认（`guardian: "confirm"`）**：
+  1. 需要逐批审核时，可在 Glide 面板随时切换为 `confirm` 模式；
+  2. 虚拟光标滑至目标旁弹出 `Confirm / Cancel` 浮卡，底层通过 `GetCurrentInputMessageSource` 仅接受真实硬件点击，拒绝脚本伪造放行；
+  3. **会话信任窗口（`guardianTrustSeconds`，默认 `300` 秒）**：确认一次后窗口内低风险动作免重复弹窗，删除/支付/提交等高风险操作仍独立确认。
 - **防卡键与全局急停（`InputGuard`）**：追踪所有按下状态，点击 TaskPill 的 **Stop** 或调用 `/stop` 时立即取消待确认检查、按逆序释放所有已按下按键/鼠标并清空标注。
 - **仅回环加密通信**：伴随进程强制仅监听 `127.0.0.1` 随机空闲端口，使用每次启动生成的 32 字节随机 Bearer Token 鉴权（恒定时间 HMAC 比对）。
 
@@ -101,13 +102,15 @@ python scripts/demo_overlay.py
 
 ### 2. 安装到 DeepSeek Harness
 
-- **DSH Desktop（桌面客户端）**：打开 **设置 → 插件 → 安装插件**，填入本地链接路径：
-  - `link:D:/Projects/dsh-glide` *（推荐开发模式：通过 Junction 直接挂载源码目录，修改代码实时生效不产生副本；分发时可用 `npm pack` 生成 `.tgz` 安装）*
+- **DSH Desktop（桌面客户端，推荐从 GitHub 安装）**：打开 **设置 → 插件 → 安装插件**，输入：
+  - `github:1581691211/dsh-glide`
+- **DSH Desktop（本地源码开发挂载）**：
+  - `link:D:/Projects/dsh-glide` *（通过 Junction 直接挂载源码目录，修改代码实时生效不产生副本）*
   *（注：`desktop` profile 由 Electron 桌面端独占管理，CLI 不允许直接操作 `--profile desktop`。）*
 - **DSH Web 模式（CLI）**：
 
 ```powershell
-dsh plugin --profile web add link:D:\Projects\dsh-glide
+dsh plugin --profile web add github:1581691211/dsh-glide
 ```
 
 重载 DSH 后，点击对话输入框左侧的 **Glide 桌面** 胶囊即可开关及切换 Guardian 模式。
@@ -131,7 +134,7 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 - **可插拔转写引擎**：
   - **本地离线**：自动调用 `faster-whisper`（可通过环境变量 `GLIDE_WHISPER_MODEL` 指定模型名或本地目录，国内可配 `HF_ENDPOINT` 镜像）。
   - **OpenAI 兼容接口**：配置 `GLIDE_STT_URL` 与 `GLIDE_STT_KEY`（可选 `GLIDE_STT_MODEL`）即可零模型下载秒级转写。
-- **无缝回填输入框**：优先通过 DSH 官方 `inputActions.captureInsertion()` / `insertText()` 直接插入到光标处，异常时自动退回剪贴板提示。
+- **无缝回填输入框与带屏直发 / 插话**：优先通过 DSH 官方 `inputActions.captureInsertion()` / `insertText()` 直接插入到光标处（冲突记录至审计并自动退回剪贴板）；开启 **语音带屏直发** 与 **Steer 插话模式** 后，可通过 `sessionController.prompt`（支持 `queue` / `steer` 与 1.5s 幂等防重）将语音转写与预捕获的桌面截图直接发给模型。
 
 ## 环境要求
 

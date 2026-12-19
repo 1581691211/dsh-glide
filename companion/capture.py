@@ -160,17 +160,20 @@ def parse_region(region):
     return x, y, width, height
 
 
-def _draw_grid(image, x, y, width, height, spacing):
-    draw = ImageDraw.Draw(image)
+def _draw_grid(image, x, y, width, height, spacing, *, subtle=False):
+    draw = ImageDraw.Draw(image, "RGBA" if subtle else None)
+    line_color = (0, 183, 255, 85) if subtle else "#00b7ff"
+    text_color = (255, 255, 255, 210) if subtle else "white"
+    stroke_color = (0, 0, 0, 155) if subtle else "black"
     sx, sy = image.width / width, image.height / height
     for coordinate in range(math.ceil(x / spacing) * spacing, x + width, spacing):
         px = round((coordinate - x) * sx)
-        draw.line((px, 0, px, image.height), fill="#00b7ff")
-        draw.text((px + 3, 3), str(coordinate), fill="white", stroke_width=1, stroke_fill="black")
+        draw.line((px, 0, px, image.height), fill=line_color)
+        draw.text((px + 3, 3), str(coordinate), fill=text_color, stroke_width=1, stroke_fill=stroke_color)
     for coordinate in range(math.ceil(y / spacing) * spacing, y + height, spacing):
         py = round((coordinate - y) * sy)
-        draw.line((0, py, image.width, py), fill="#00b7ff")
-        draw.text((3, py + 3), str(coordinate), fill="white", stroke_width=1, stroke_fill="black")
+        draw.line((0, py, image.width, py), fill=line_color)
+        draw.text((3, py + 3), str(coordinate), fill=text_color, stroke_width=1, stroke_fill=stroke_color)
 
 
 def _capture_settings(region, scale, grid, format, quality, max_dimension):
@@ -225,14 +228,14 @@ def _grab_rgb(bounds, whole_desktop):
     return image
 
 
-def _encode_capture(image, settings):
+def _encode_capture(image, settings, *, subtle_grid=False):
     bounds, _, size, effective_scale, spacing, format, quality = settings
     x, y, width, height = bounds
     if size != image.size:
         image = image.resize(size, Image.Resampling.LANCZOS)
     if spacing is not None:
         image = image.copy()
-        _draw_grid(image, x, y, width, height, spacing)
+        _draw_grid(image, x, y, width, height, spacing, subtle=subtle_grid)
     buffer = io.BytesIO()
     options = {"quality": quality} if format == "jpeg" else {}
     image.save(buffer, format=format.upper(), **options)

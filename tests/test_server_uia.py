@@ -139,11 +139,15 @@ class ServerUIATests(unittest.TestCase):
                                       ("invoke", {"selector": {"name": "确认支付"}}),
                                       ("set_value", {**self.element(result, 5), "value": "yes"})):
                 with self.subTest(method=method, arguments=arguments):
-                    risky = self.action(method, arguments, guardian="auto")
+                    risky = self.action(method, arguments, guardian="confirm")
                     self.assertEqual(self.approve(pool.submit(self.post, "/element_action", risky), False),
                                      (200, {"ok": False, "decision": "cancelled"}))
                     self.assertTrue(self.approve(pool.submit(self.post, "/element_action", risky))[1]["ok"])
-        self.assertEqual(len(self.backend.actions), 4)
+                    with patch.object(self.server.guardian, "check", wraps=self.server.guardian.check) as check:
+                        auto = {**risky, "guardian": "auto"}
+                        self.assertEqual(self.post("/element_action", auto), (200, {"ok": True, "backend": "uia"}))
+                        check.assert_not_called()
+        self.assertEqual(len(self.backend.actions), 7)
 
     def test_invoke_fallback_and_unsupported_pattern(self):
         result = self.observe()

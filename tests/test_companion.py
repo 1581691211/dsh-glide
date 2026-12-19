@@ -392,11 +392,14 @@ class CLITests(unittest.TestCase):
 class CaptureMaxDimensionTests(unittest.TestCase):
     def test_max_dimension_downsamples_and_reports_effective_scale(self):
         from companion.capture import capture
-        result = capture(scale=1.0, format="jpeg", quality=60, max_dimension=320)
+        desktop = (0, 0, 1280, 720)
+        with patch("companion.capture.desktop_bounds", return_value=desktop), \
+                patch("companion.capture._grab_rgb", return_value=Image.new("RGB", desktop[2:])):
+            result = capture(scale=1.0, format="jpeg", quality=60, max_dimension=320)
         self.assertLessEqual(max(result["width"], result["height"]), 320)
-        self.assertIn("source", result)
-        self.assertGreater(result["source"]["width"], 0)
-        self.assertLessEqual(result["scale"], 1.0)
+        self.assertEqual((result["width"], result["height"]), (320, 180))
+        self.assertEqual(result["source"], {"width": 1280, "height": 720})
+        self.assertEqual(result["scale"], .25)
         with self.assertRaises(ValueError):
             capture(max_dimension=16)
 

@@ -201,10 +201,14 @@ class LayeredWindow:
             self.desktop._show(self.hwnd, 4)  # SW_SHOWNOACTIVATE
             self.raise_top()
 
-    def move(self, x, y):
+    def move(self, x, y, topmost=False):
         self.x, self.y = x, y
-        _checked(self.desktop._position(self.hwnd, None, x, y, 0, 0,
-                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+        if topmost:
+            _checked(self.desktop._position(self.hwnd, HWND_TOPMOST, x, y, 0, 0,
+                                            SWP_NOSIZE | SWP_NOACTIVATE))
+        else:
+            _checked(self.desktop._position(self.hwnd, None, x, y, 0, 0,
+                                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
 
     def raise_top(self):
         _checked(self.desktop._position(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0,

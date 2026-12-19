@@ -10,6 +10,8 @@ import math
 import ntpath
 import sys
 import threading
+import time
+from itertools import islice
 
 from PIL import Image
 
@@ -126,6 +128,120 @@ def get_foreground_window():
     hwnd = foreground()
     identity = get_window_identity(hwnd)
     return identity if foreground() == hwnd else None
+
+
+def _visible_windows():
+    if sys.platform != "win32":
+        return
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    enumerate_windows = _bind(user, "EnumWindows", wintypes.BOOL, callback_type, wintypes.LPARAM)
+    visible = _bind(user, "IsWindowVisible", wintypes.BOOL, wintypes.HWND)
+    minimized = _bind(user, "IsIconic", wintypes.BOOL, wintypes.HWND)
+    handles = []
+
+    @callback_type
+    def collect(hwnd, lparam):
+        handles.append(hwnd)
+        return True
+
+    if not enumerate_windows(collect, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    for hwnd in handles:
+        if not visible(hwnd):
+            continue
+        window = get_window_identity(hwnd)  # also excludes Glide overlays
+        if window and window.title.strip() and min(window.bounds_px[2:]) > 0:
+            yield window, bool(minimized(hwnd))
+
+
+def list_windows(limit=30):
+    """Return visible, titled top-level windows in desktop z-order."""
+    limit = capture.integer(limit, "limit")
+    if limit < 0:
+        raise ValueError("limit must be nonnegative")
+    windows = []
+    for window, minimized in islice(_visible_windows(), limit):
+        windows.append({"hwnd": hex(window.hwnd), "pid": window.pid, "process": window.process,
+                        "title": window.title, "bounds_px": list(window.bounds_px),
+                        "minimized": minimized})
+    return windows
+
+
+def _window_selector(title=None, process=None, hwnd=None):
+    for value, name in ((title, "title"), (process, "process")):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"{name} must be a nonempty string")
+    if isinstance(hwnd, str):
+        try:
+            hwnd = int(hwnd, 16 if hwnd.lower().startswith("0x") else 10)
+        except ValueError as exc:
+            raise ValueError("hwnd must be a positive window handle") from exc
+    if hwnd is not None and (type(hwnd) is not int or hwnd <= 0):
+        raise ValueError("hwnd must be a positive window handle")
+    if title is None and process is None and hwnd is None:
+        raise ValueError("provide title, process or hwnd")
+    return title.casefold() if title else None, process.casefold() if process else None, hwnd
+
+
+def _bring_to_foreground(window, minimized):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    hwnd = window.hwnd
+    foreground = _bind(user, "GetForegroundWindow", wintypes.HWND)
+    restore = _bind(user, "ShowWindow", wintypes.BOOL, wintypes.HWND, ctypes.c_int)
+    activate = _bind(user, "SetForegroundWindow", wintypes.BOOL, wintypes.HWND)
+    thread_id = _bind(user, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND,
+                      ctypes.POINTER(wintypes.DWORD))
+    current_thread = _bind(kernel, "GetCurrentThreadId", wintypes.DWORD)
+    attach = _bind(user, "AttachThreadInput", wintypes.BOOL, wintypes.DWORD,
+                   wintypes.DWORD, wintypes.BOOL)
+
+    def wait_for_foreground():
+        for _ in range(10):
+            if foreground() == hwnd:
+                return True
+            time.sleep(.02)
+        return foreground() == hwnd
+
+    if minimized:
+        restore(hwnd, 9)  # SW_RESTORE
+    if foreground() == hwnd or (activate(hwnd) and wait_for_foreground()):
+        return
+
+    caller = current_thread()
+    other_threads = dict.fromkeys((thread_id(foreground(), None), thread_id(hwnd, None)))
+    attached = []
+    try:
+        for other in other_threads:
+            if other and other != caller and attach(caller, other, True):
+                attached.append(other)
+        if foreground() != hwnd:
+            activate(hwnd)
+    finally:
+        for other in reversed(attached):
+            attach(caller, other, False)
+    if not wait_for_foreground():
+        raise OSError("could not activate window")
+
+
+def activate_window(title=None, process=None, hwnd=None):
+    """Restore and activate the first visible window matching the supplied selector."""
+    title, process, hwnd = _window_selector(title, process, hwnd)
+    for window, minimized in _visible_windows():
+        if (hwnd is None or hwnd == window.hwnd) and (
+                title is None or title in window.title.casefold()) and (
+                process is None or process in window.process.casefold()):
+            # Verify that the selected handle still belongs to the same process instance.
+            current = get_window_identity(window.hwnd)
+            if current is None or current.key != window.key:
+                continue
+            _bring_to_foreground(current, minimized)
+            refreshed = get_window_identity(window.hwnd)
+            if refreshed is None or refreshed.key != window.key:
+                raise ValueError("window no longer exists")
+            return refreshed
+    raise ValueError("window not found")
 
 
 def _desktop_bounds():
@@ -288,18 +404,20 @@ class FrameStore:
         with self._lock:
             return next((frame for frame in reversed(self._frames.values()) if frame.key == key), None)
 
-    def encode(self, frame, *, scale=1.0, format="png", quality=90, max_dimension=None, grid=False):
+    def encode(self, frame, *, scale=1.0, format="png", quality=90, max_dimension=None,
+               grid=False, subtle_grid=False):
         scale, format, spacing = _encoding_options(scale, format, quality, max_dimension, grid)
         if max_dimension is not None:
             scale = min(scale, max_dimension / max(frame.region[2:]))
         size = tuple(max(1, round(n * scale)) for n in frame.region[2:])
-        key = size, scale, format, quality if format == "jpeg" else None, spacing
+        key = size, scale, format, quality if format == "jpeg" else None, spacing, subtle_grid
         with self._lock:
             cache = self._encoded.get(frame.frame_id) if self.get(frame.frame_id) is frame else None
             if cache is not None and key in cache:
                 return cache[key]
             result = capture._encode_capture(frame.image(), (frame.region, False, size, scale,
-                                                              spacing, format, quality))
+                                                              spacing, format, quality),
+                                             subtle_grid=subtle_grid)
             encoded = EncodedFrame(frame.frame_id, frame.scene_revision, base64.b64decode(result["data"]),
                                    format, result["sha256"], *size, frame.region, result["scale"])
             if cache is not None and self._bytes + len(encoded.data) <= self.max_bytes:
@@ -317,12 +435,14 @@ class Observation:
     frame: EncodedFrame
     uia_status: str
     elements: tuple
+    auto_grid: bool = False
 
     def to_dict(self):
         return {"observation_id": self.observation_id, "scene_revision": self.scene_revision,
                 "generation": self.generation, "window": self.window.to_dict() if self.window else None,
                 "frame": self.frame.to_dict(), "uia_status": self.uia_status,
-                "elements": [element.to_dict() for element in self.elements]}
+                "elements": [element.to_dict() for element in self.elements],
+                "auto_grid": self.auto_grid}
 
 
 def _intersection(a, b):
@@ -349,11 +469,12 @@ class ObservationService:
             self.uia.close()
 
     def observe(self, *, generation=0, hwnd=None, scope="active_window", region=None,
-                element_limit=80, uia=True, **encoding):
+                element_limit=80, uia=True, grid=False, **encoding):
         if type(uia) is not bool:
             raise ValueError("uia must be a boolean")
         capture.number(capture.integer(element_limit, "element_limit"), "element_limit", 1, 2147483647)
-        _encoding_options(**encoding)
+        automatic = grid == "auto"
+        _encoding_options(grid=False if automatic else grid, **encoding)
         if scope not in ("desktop", "active_window"):
             raise ValueError("unsupported capture scope")
         with self._lock:
@@ -383,12 +504,18 @@ class ObservationService:
             capture_stable = capture_stable and stable()
             raw = self.frame_store.add(image, scope=scope, window=window if capture_stable else None,
                                        region=region, topology=desktop, scene_revision=revision)
-            frame = self.frame_store.encode(raw, **encoding)
+            elements = result.elements if result and capture_stable else ()
+            auto_grid = automatic and len(elements) <= 6
+            frame = self.frame_store.encode(raw, grid=auto_grid if automatic else grid,
+                                            subtle_grid=auto_grid, **encoding)
             if not capture_stable or not stable():
                 if uia:
                     self.uia.invalidate(observation_id)
+                if automatic and not auto_grid:
+                    auto_grid = True
+                    frame = self.frame_store.encode(raw, grid=True, subtle_grid=True, **encoding)
                 return Observation(observation_id, revision, generation, None, frame,
-                                   "stale_target" if uia else "disabled", ())
+                                   "stale_target" if uia else "disabled", (), auto_grid)
             return Observation(observation_id, revision, generation, window, frame,
                                result.status if result else "unavailable" if uia else "disabled",
-                               result.elements if result else ())
+                               elements, auto_grid)

@@ -15,7 +15,8 @@ from . import __version__
 from .capture import capture, integer, number, wait_for_frame
 from .executor import InputController, InputStopped
 from .hooks import PhysicalInputMonitor, Win32InputHooks
-from .observation import FrameStore, ObservationService, get_foreground_window
+from .observation import (FrameStore, ObservationService, _window_selector, activate_window,
+                          get_foreground_window, list_windows)
 from .overlay import Guardian, GuardianBusy, Overlay, cursor_duration
 from .scheduler import ActionScheduler, SchedulerBusy
 from .session import AuthorityUnavailable, SessionAuthority, StaleGeneration
@@ -25,7 +26,7 @@ from .voice import VoiceBusy, VoiceCancelled, VoiceEngine, VoiceIdle
 
 ACTION_METHODS = frozenset({
     "move", "down", "up", "click", "double_click", "scroll", "type_text",
-    "hotkey", "selection",
+    "hotkey", "selection", "paste_text",
 })
 
 
@@ -53,9 +54,10 @@ def _action_summary(method, arguments, x, y):
         if isinstance(keys, (list, tuple)):
             keys = "+".join(str(key).upper() for key in keys)
         return f"Hotkey {keys}"
-    if method == "type_text":
+    if method in ("type_text", "paste_text"):
         text = str(arguments["text"])
-        return f"Type text ({len(text)} chars): {text[:60]}{'…' if len(text) > 60 else ''}"
+        label = "Paste" if method == "paste_text" else "Type"
+        return f"{label} text ({len(text)} chars): {text[:60]}{'…' if len(text) > 60 else ''}"
     return f"Selection {arguments['operation']}"
 
 
@@ -175,7 +177,9 @@ class CompanionServer(ThreadingHTTPServer):
                     "in_flight": asdict(in_flight) if in_flight is not None else None}
 
     def observe(self, scope="desktop", region=None, scale=1.0, format="jpeg", quality=82,
-                max_dimension=1280, grid=False, uia=True, element_limit=80):
+                max_dimension=1280, grid="auto", uia=True, element_limit=80, include_windows=False):
+        if type(include_windows) is not bool:
+            raise ValueError("include_windows must be a boolean")
         with self._observe_lock:
             generation = self.authority.generation
             observation = self.observation.observe(
@@ -190,6 +194,8 @@ class CompanionServer(ThreadingHTTPServer):
                         if len(self._observations) > 8:
                             self._observations.popitem(last=False)
         result = observation.to_dict()
+        if include_windows:
+            result["windows"] = list_windows()
         return {"ok": True, **result["frame"], **result}
 
     def _latest_observation(self):
@@ -284,7 +290,7 @@ class CompanionServer(ThreadingHTTPServer):
         if cancel.is_set() or self._stopped.is_set():
             return {"ok": False, "decision": "stopped"}
         x_arg, y_arg = arguments.get("x"), arguments.get("y")
-        high_risk = _is_high_risk(method, arguments)
+        high_risk = guardian == "confirm" and _is_high_risk(method, arguments)
         non_destructive = _is_non_destructive(method, arguments)
         refusal = self._authorize_action(
             guardian, timeout, trust_seconds, session, speed, cancel, high_risk, non_destructive,
@@ -293,18 +299,39 @@ class CompanionServer(ThreadingHTTPServer):
             return refusal
 
         try:
+            if not self._wait_for_cursor_glide(x_arg, y_arg, speed, cancel):
+                return {"ok": False, "decision": "stopped"}
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
             self.controller.execute(action, arguments)
+            if method in ("click", "double_click", "mouse_down"):
+                self.overlay.pulse_cursor()
         except InputStopped:
             return {"ok": False, "decision": "stopped"}
         return {"ok": True}
+
+    def _wait_for_cursor_glide(self, x_arg, y_arg, speed, cancel):
+        """Let the live virtual cursor finish gliding before SendInput snaps the OS pointer."""
+        if self.dry_run or self.overlay.headless or x_arg is None or y_arg is None:
+            return True
+        duration = min(cursor_duration(speed), 0.25)
+        if duration <= 0:
+            return True
+        deadline = time.monotonic() + duration
+        while True:
+            if cancel.is_set() or self._stopped.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            if self._stopped.wait(min(remaining, 0.015)):
+                return False
 
     def _authorize_action(self, guardian, timeout, trust_seconds, session, speed, cancel,
                           high_risk, non_destructive, x_arg, y_arg, describe):
         if cancel.is_set() or self._stopped.is_set():
             return {"ok": False, "decision": "stopped"}
-        needs_confirm = high_risk or (guardian == "confirm" and not (non_destructive and trust_seconds > 0))
+        needs_confirm = guardian == "confirm" and (high_risk or not (non_destructive and trust_seconds > 0))
         if needs_confirm:
             # A trust window only covers low-risk actions in this generation.
             with self._trust_lock:
@@ -431,7 +458,7 @@ class CompanionServer(ThreadingHTTPServer):
         center = x + width // 2, y + height // 2
         refusal = self._authorize_action(
             guardian, timeout, trust_seconds, session, speed, cancel,
-            _is_high_risk_element(method, element.name), method == "focus", *center,
+            guardian == "confirm" and _is_high_risk_element(method, element.name), method == "focus", *center,
             lambda x, y: f"{method.replace('_', ' ').capitalize()} {element.name or element.role} ({x}, {y})")
         if refusal is not None:
             return refusal
@@ -447,6 +474,7 @@ class CompanionServer(ThreadingHTTPServer):
                 options["value"] = arguments["value"]
             result = getattr(self.uia, method)(window, selector, **options)
             if result.status == "ok":
+                self.overlay.pulse_cursor()
                 return {"ok": True, "backend": "uia"}
             if method != "invoke" or result.status != "fallback" or result.fallback_point is None:
                 return _element_error("unsupported_pattern" if result.status == "fallback" else result.status)
@@ -456,15 +484,42 @@ class CompanionServer(ThreadingHTTPServer):
                     wx <= cx < wx + ww and wy <= cy < wy + wh):
                 return _element_error("stale_target")
             self.overlay.move(cx, cy, speed=speed)
+            if not self._wait_for_cursor_glide(cx, cy, speed, cancel):
+                return _element_error("stopped")
             if not self.uia.window_is_current(window, point=(cx, cy)):
                 return _element_error("stale_target")
             try:
                 if cancel.is_set() or self._stopped.is_set():
                     raise InputStopped("input stopped")
                 self.controller.execute(self.controller.click, {"button": "left", "x": cx, "y": cy})
+                self.overlay.pulse_cursor()
             except InputStopped:
                 return _element_error("stopped")
             return {"ok": True, "backend": "fallback_click"}
+
+    def window_activate(self, title=None, process=None, hwnd=None, session=None,
+                        command_id=None, expected_generation=None):
+        _validate_action_policy("auto", 0, 0, session)
+        arguments = {"title": title, "process": process, "hwnd": hwnd}
+        return self._schedule(session or "", lambda cancel: self._window_action(
+            "activate", arguments, cancel=cancel), command_id, expected_generation,
+            {"ok": False, "decision": "stopped"})
+
+    def _window_action(self, method, arguments=None, *, cancel):
+        if method != "activate":
+            raise ValueError("unknown window action method")
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be an object")
+        _window_selector(**arguments)
+        if cancel.is_set() or self._stopped.is_set():
+            return {"ok": False, "decision": "stopped"}
+        if self.dry_run:
+            self.controller.events.append(("activate_window", dict(arguments)))
+            window = None
+        else:
+            window = activate_window(**arguments).to_dict()
+            self.overlay.reveal_cursor()
+        return {"ok": True, "window": window}
 
     def batch(self, commands, guardian="confirm", timeout=30, trust_seconds=0,
               session=None, cursor_speed="fast", observe_after=False,
@@ -504,15 +559,18 @@ class CompanionServer(ThreadingHTTPServer):
                     raise ValueError("each command must be an object")
                 kind = command.get("kind")
                 arguments = {key: value for key, value in command.items() if key != "kind"}
-                if kind in ("action", "element_action"):
-                    arguments.setdefault("speed", cursor_speed)
-                    if kind == "element_action":
+                if kind in ("action", "element_action", "window_action"):
+                    if kind == "window_action":
+                        result = self._window_action(cancel=cancel, **arguments)
+                    elif kind == "element_action":
+                        arguments.setdefault("speed", cursor_speed)
                         result = self._element_action(guardian=guardian, timeout=timeout,
                                                       trust_seconds=trust_seconds, session=session,
                                                       cancel=cancel, expected_observation=expected_observation,
                                                       **arguments)
                         steps.append({"index": completed, **result})
                     else:
+                        arguments.setdefault("speed", cursor_speed)
                         result = self._action(guardian=guardian, timeout=timeout,
                                               trust_seconds=trust_seconds, session=session,
                                               cancel=cancel, **arguments)
@@ -581,6 +639,7 @@ class CompanionServer(ThreadingHTTPServer):
                 self.controller.release_all()
         finally:
             self.overlay.clear()
+            self.overlay.hide_cursor()
             self.overlay.set_pill(pill, True, True)
 
     def voice_start(self, language=None):
@@ -732,6 +791,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return 200, {"ok": True, **capture(**body)}
         if self.path == "/observe":
             return 200, server.observe(**body)
+        if self.path == "/windows":
+            return 200, {"ok": True, "windows": list_windows(**body)}
+        if self.path == "/window/activate":
+            return 200, server.window_activate(**body)
         if self.path == "/action":
             return 200, server.action(**body)
         if self.path == "/element_action":

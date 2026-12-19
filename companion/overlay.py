@@ -12,7 +12,7 @@ from .visuals import (ANNOTATION_MARGIN, render_box_annotation, render_cursor,
                       render_guardian, render_pill, render_text_annotation)
 
 
-CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.045, "normal": 0.11, "slow": 0.22}
+CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.12, "normal": 0.18, "slow": 0.30}
 
 
 def cursor_duration(speed):
@@ -100,7 +100,10 @@ class TaskPill:
 
 
 class GhostCursor:
-    """A click-through pointer with a cubic glide and confirmation pulse."""
+    """A click-through pointer with a cubic glide, click ripple, and auto-hide."""
+
+    IDLE_HIDE_MS = 4500
+    CLICK_PULSE_S = 0.34
 
     def __init__(self, root, desktop):
         self.root = root
@@ -111,22 +114,93 @@ class GhostCursor:
         self._started = 0.0
         self._duration = CURSOR_SPEEDS["normal"]
         self._frame = None
+        self._hide_after = None
         self._confirming = False
+        self._pulse_started = 0.0
+        self._click_pulse_started = None
+        self._click_pulse_duration = self.CLICK_PULSE_S
+        self._needs_top = True
         self._idle_image, self._hotspot = render_cursor()
         self._last_image = None
+
+    def _desktop_cursor(self):
+        getter = getattr(self.window.desktop, "cursor_position", None)
+        if getter is None:
+            return None
+        pos = getter()
+        if (isinstance(pos, (tuple, list)) and len(pos) == 2
+                and all(isinstance(v, (int, float)) for v in pos)):
+            return (float(pos[0]), float(pos[1]))
+        return None
 
     def _cancel_frame(self):
         if self._frame is not None:
             self.root.after_cancel(self._frame)
             self._frame = None
 
+    def _cancel_hide(self):
+        if self._hide_after is not None:
+            self.root.after_cancel(self._hide_after)
+            self._hide_after = None
+
+    def _schedule_idle_hide(self):
+        self._cancel_hide()
+        self._hide_after = self.root.after(self.IDLE_HIDE_MS, self.hide)
+
     def move(self, x, y, duration=CURSOR_SPEEDS["normal"]):
         self._cancel_frame()
+        self._cancel_hide()
         self._target = (x, y)
-        self._start = self.position or self._target
+        if self.position is not None and getattr(self.window, "visible", True):
+            self._start = self.position
+        else:
+            self._start = self._desktop_cursor() or self._target
         self._started = time.monotonic()
         self._duration = duration
+        self._needs_top = True
         self._tick()
+
+    def pulse(self, duration=CLICK_PULSE_S):
+        if self._target is None:
+            current = self.position or self._desktop_cursor()
+            if current is None:
+                return
+            self._target = current
+            self._start = current
+            self._started = time.monotonic()
+            self._duration = 0.0
+        self._cancel_frame()
+        self._cancel_hide()
+        self._click_pulse_started = time.monotonic()
+        self._click_pulse_duration = max(0.05, float(duration))
+        self._needs_top = True
+        self._tick()
+
+    def reveal(self):
+        current = self.position if (self.position is not None and getattr(self.window, "visible", False)) else self._desktop_cursor()
+        if current is None:
+            return
+        self._cancel_hide()
+        if self._target is None or not getattr(self.window, "visible", False):
+            self._target = current
+            self._start = current
+            self._started = time.monotonic()
+            self._duration = 0.0
+            self._needs_top = True
+            self._tick()
+        else:
+            self.window.raise_top()
+        self._schedule_idle_hide()
+
+    def hide(self):
+        self._cancel_frame()
+        self._cancel_hide()
+        self._click_pulse_started = None
+        self.position = None
+        self._target = None
+        self._start = None
+        self._last_image = None
+        self.window.hide()
 
     def set_confirming(self, confirming):
         if self._confirming != confirming:
@@ -134,6 +208,7 @@ class GhostCursor:
             self._pulse_started = time.monotonic()
             if self._target is not None:
                 self._cancel_frame()
+                self._cancel_hide()
                 self._tick()
 
     def _tick(self):
@@ -143,20 +218,38 @@ class GhostCursor:
         eased = 1 - (1 - progress) ** 3
         self.position = tuple(a + (b - a) * eased for a, b in zip(self._start, self._target))
         image = self._idle_image
+        click_pulsing = False
+        pulse_ended = False
         if self._confirming:
             phase = ((now - self._pulse_started) % 1.2) / 1.2
             image, _ = render_cursor(phase)
+        elif self._click_pulse_started is not None:
+            elapsed = now - self._click_pulse_started
+            if elapsed < self._click_pulse_duration:
+                click_pulsing = True
+                phase = max(0.02, min(1.0, elapsed / self._click_pulse_duration))
+                image, _ = render_cursor(phase)
+            else:
+                self._click_pulse_started = None
+                pulse_ended = True
         x, y = (round(value - offset) for value, offset in zip(self.position, self._hotspot))
-        if image is self._last_image:
-            self.window.move(x, y)
+        if image is self._last_image and getattr(self.window, "visible", True):
+            self.window.move(x, y, topmost=self._needs_top)
+            self._needs_top = False
         else:
             self.window.present(image, x, y)
+            if self._needs_top:
+                self.window.raise_top()
+                self._needs_top = False
             self._last_image = image
-        if progress < 1 or self._confirming:
-            self._frame = self.root.after(16 if progress < 1 else 33, self._tick)
+        if progress < 1 or click_pulsing or self._confirming:
+            self._frame = self.root.after(16 if (progress < 1 or click_pulsing) else 33, self._tick)
+        elif self._duration > 0 or pulse_ended:
+            self._schedule_idle_hide()
 
     def destroy(self):
         self._cancel_frame()
+        self._cancel_hide()
         self.window.destroy()
 
 
@@ -245,7 +338,7 @@ class Overlay:
         self._prompt = None
         self._prompt_after = None
         self._gui_destroyed = False
-        self.root.after(10, self._drain)
+        self.root.after(8, self._drain)
 
     def _post(self, callback, *args):
         if not self.headless and not self._closed:
@@ -267,7 +360,7 @@ class Overlay:
         if self._closed:
             self._shutdown_gui()
         else:
-            self.root.after(10, self._drain)
+            self.root.after(8, self._drain)
 
     def run(self):
         if not self.headless:
@@ -296,6 +389,28 @@ class Overlay:
 
     def _animate_cursor(self, x, y, duration):
         self._ghost_cursor.move(x, y, duration)
+
+    def pulse_cursor(self):
+        with self._lock:
+            self._post(self._pulse_cursor)
+
+    def _pulse_cursor(self):
+        self._ghost_cursor.pulse()
+
+    def reveal_cursor(self):
+        with self._lock:
+            self._post(self._reveal_cursor)
+
+    def _reveal_cursor(self):
+        self._ghost_cursor.reveal()
+
+    def hide_cursor(self):
+        with self._lock:
+            self.cursor = None
+            self._post(self._hide_cursor)
+
+    def _hide_cursor(self):
+        self._ghost_cursor.hide()
 
     def annotate(self, kind, x, y, width=None, height=None, text=None, color="#00c8ff"):
         x, y = integer(x, "x"), integer(y, "y")

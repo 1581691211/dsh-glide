@@ -4,6 +4,7 @@ import { parseDSL } from '../lib/dsl.js'
 
 const action = (method, args) => ({ kind: 'action', method, arguments: args })
 const elementAction = (method, args) => ({ kind: 'element_action', method, arguments: args })
+const windowAction = (method, args) => ({ kind: 'window_action', method, arguments: args })
 
 test('desktop actions parse into companion arguments', () => {
   assert.deepEqual(parseDSL('move -10, 20; click; click right -5,+7\r\ndouble_click 0,1\n' +
@@ -48,6 +49,19 @@ test('semantic UIA element commands parse element refs, selectors, and quoted se
   ])
 })
 
+test('cross-window activate and atomic paste commands parse cleanly', () => {
+  assert.deepEqual(parseDSL(
+    'activate title="Antigravity"; activate process="Code.exe"; activate hwnd=12345\n' +
+    'paste "第一行\\n第二行; 保留分号"; paste plain hello',
+  ), [
+    windowAction('activate', { title: 'Antigravity' }),
+    windowAction('activate', { process: 'Code.exe' }),
+    windowAction('activate', { hwnd: 12345 }),
+    action('paste_text', { text: '第一行\n第二行; 保留分号' }),
+    action('paste_text', { text: 'plain hello' }),
+  ])
+})
+
 test('annotation, clear, and wait commands', () => {
   assert.deepEqual(parseDSL('\n box -100,0,40,20 #aB01Ff; text 1,2: label: 中文\nclear; wait 0; wait 10;'), [
     { kind: 'annotate', arguments: { kind: 'box', x: -100, y: 0, width: 40, height: 20, color: '#aB01Ff' } },
@@ -70,6 +84,7 @@ test('strict grammar rejects malformed commands with a segment number', () => {
     'invoke', 'invoke @bad:id', 'invoke @obs1:e1 extra=1', 'invoke role=spaceship name="Go"',
     'focus name=""', 'set_value @obs1:e1', 'set_value field="File" name="Dup" value="x"',
     'set_value field="File" value="unterminated',
+    'activate', 'activate hwnd=0', 'activate title=""', 'paste', 'paste ""',
   ]) {
     assert.throws(() => parseDSL(`wait 0;${invalid}`), /DSL command 2:/, invalid)
   }

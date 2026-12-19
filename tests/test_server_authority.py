@@ -150,9 +150,11 @@ class ServerAuthorityTests(unittest.TestCase):
                     self.assertEqual(list(self.server.controller.events), events)
             batch = {**policy, "guardian": "auto", "commands": [
                 {"kind": "action", "method": "hotkey", "arguments": {"keys": ["ctrl", "enter"]}}]}
-            pending = pool.submit(self.post, "/batch", batch)
-            self.server.guardian._decide(self.wait_for_confirmation(), True)
-            self.assertEqual(pending.result(5), (200, {"ok": True, "completed": 1, "total": 1}))
+            with patch.object(self.server.guardian, "check", wraps=self.server.guardian.check) as check:
+                before = len(self.server.controller.events)
+                self.assertEqual(self.post("/batch", batch), (200, {"ok": True, "completed": 1, "total": 1}))
+                check.assert_not_called()
+                self.assertEqual(len(self.server.controller.events), before + 4)
 
     def test_physical_takeover_pauses_batch_and_resume_revokes_generation(self):
         entered = threading.Event()

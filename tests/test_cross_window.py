@@ -1,0 +1,236 @@
+"""Clipboard, navigation and adaptive observation without live desktop input."""
+
+import base64
+import ctypes
+import io
+import threading
+import unittest
+from dataclasses import replace
+from unittest.mock import Mock, patch
+
+from PIL import Image
+
+from companion.executor import InputController, _clipboard_utf16, _write_clipboard_utf16
+from companion.observation import activate_window, list_windows
+from companion.server import CompanionServer
+from test_companion import request
+from test_uia_observation import DESKTOP, WINDOW, FakeBackend, control
+
+
+class ClipboardTests(unittest.TestCase):
+    def test_paste_dry_run_records_full_text_without_clipboard_or_input(self):
+        controller = InputController(dry_run=True)
+        text = "跨窗口\n第二行 😀\r\nlast"
+        with patch("companion.executor._write_clipboard_utf16") as write, \
+                patch.object(controller, "hotkey") as hotkey:
+            controller.execute(controller.paste_text, {"text": text})
+            write.assert_not_called()
+            hotkey.assert_not_called()
+        self.assertEqual(list(controller.events), [("paste_text", text)])
+        self.assertEqual(controller.guard.pressed, ())
+        for invalid in (None, 123, "embedded\0nul"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                controller.paste_text(invalid)
+
+    def test_utf16_clipboard_memory_and_ownership(self):
+        text = "你好\n😀"
+        payload = _clipboard_utf16(text)
+        self.assertEqual(payload, text.encode("utf-16-le") + b"\0\0")
+        self.assertEqual(_clipboard_utf16(""), b"\0\0")
+        for success in (True, False):
+            with self.subTest(success=success):
+                buffer = ctypes.create_string_buffer(len(payload))
+                user, kernel = Mock(), Mock()
+                user.CreateWindowExW.return_value = 101
+                user.OpenClipboard.return_value = True
+                user.EmptyClipboard.return_value = True
+                user.CloseClipboard.return_value = True
+                user.SetClipboardData.return_value = 200 if success else 0
+                kernel.GlobalAlloc.return_value = 200
+                kernel.GlobalLock.return_value = ctypes.addressof(buffer)
+                kernel.GlobalUnlock.return_value = 0
+                with patch("companion.executor.ctypes.WinDLL", side_effect=[user, kernel]):
+                    if success:
+                        _write_clipboard_utf16(payload)
+                    else:
+                        with self.assertRaises(OSError):
+                            _write_clipboard_utf16(payload)
+                self.assertEqual(buffer.raw, payload)
+                user.OpenClipboard.assert_called_once_with(101)
+                kernel.GlobalAlloc.assert_called_once_with(0x0002, len(payload))
+                kernel.GlobalLock.assert_called_once_with(200)
+                kernel.GlobalUnlock.assert_called_once_with(200)
+                user.EmptyClipboard.assert_called_once_with()
+                user.SetClipboardData.assert_called_once_with(13, 200)
+                user.CloseClipboard.assert_called_once_with()
+                user.DestroyWindow.assert_called_once_with(101)
+                if success:
+                    kernel.GlobalFree.assert_not_called()
+                else:
+                    kernel.GlobalFree.assert_called_once_with(200)
+
+
+class WindowTests(unittest.TestCase):
+    def test_enumeration_filters_and_limits_visible_windows(self):
+        second = replace(WINDOW, hwnd=106, title="Editor", process="editor.exe")
+        identities = {101: WINDOW, 102: replace(WINDOW, hwnd=102, title=""),
+                      103: replace(WINDOW, hwnd=103, bounds_px=(0, 0, 0, 80)),
+                      104: None, 105: replace(WINDOW, hwnd=105), 106: second}
+        user = Mock()
+
+        def enumerate_windows(callback, lparam):
+            for hwnd in identities:
+                self.assertTrue(callback(hwnd, lparam))
+            return True
+
+        user.EnumWindows.side_effect = enumerate_windows
+        user.IsWindowVisible.side_effect = lambda hwnd: hwnd != 105
+        user.IsIconic.side_effect = lambda hwnd: hwnd == 106
+        with patch("companion.observation.ctypes.WinDLL", return_value=user), \
+                patch("companion.observation.get_window_identity", side_effect=identities.get) as identity:
+            windows = list_windows()
+            self.assertEqual([item["hwnd"] for item in windows], ["0x65", "0x6a"])
+            self.assertEqual(windows[0], {"hwnd": "0x65", "pid": WINDOW.pid,
+                             "title": WINDOW.title, "process": WINDOW.process,
+                             "bounds_px": list(WINDOW.bounds_px), "minimized": False})
+            self.assertTrue(windows[1]["minimized"])
+            self.assertNotIn(105, [call.args[0] for call in identity.call_args_list])
+            self.assertEqual(list_windows(limit=1), windows[:1])
+            self.assertEqual(list_windows(limit=0), [])
+
+    def test_activation_selector_and_not_found(self):
+        other = replace(WINDOW, hwnd=106, title="DeepSeek Chat", process="chrome.exe")
+        restored = replace(other, bounds_px=(10, 20, 800, 600))
+        with patch("companion.observation._visible_windows", return_value=[(WINDOW, False), (other, True)]), \
+                patch("companion.observation.get_window_identity", return_value=restored), \
+                patch("companion.observation._bring_to_foreground") as bring:
+            for selector in ({"title": "DEEPseek"}, {"process": "CHROME"},
+                             {"hwnd": 106}, {"hwnd": "0x6a"}):
+                with self.subTest(selector=selector):
+                    self.assertEqual(activate_window(**selector), restored)
+            self.assertEqual(bring.call_count, 4)
+            bring.assert_called_with(restored, True)
+            with self.assertRaisesRegex(ValueError, "window not found"):
+                activate_window(title="missing")
+            with self.assertRaises(ValueError):
+                activate_window()
+
+    def test_minimized_window_restores_and_attach_fallback_detaches(self):
+        user, kernel = Mock(), Mock()
+        user.SetForegroundWindow.side_effect = [False, True]
+        user.GetForegroundWindow.side_effect = [99, 99, 99, WINDOW.hwnd]
+        user.GetWindowThreadProcessId.side_effect = [11, 12]
+        user.AttachThreadInput.return_value = True
+        kernel.GetCurrentThreadId.return_value = 10
+        with patch("companion.observation._visible_windows", return_value=[(WINDOW, True)]), \
+                patch("companion.observation.get_window_identity", return_value=WINDOW), \
+                patch("companion.observation.ctypes.WinDLL", side_effect=[user, kernel]):
+            self.assertEqual(activate_window(hwnd=WINDOW.hwnd), WINDOW)
+        user.ShowWindow.assert_called_once_with(WINDOW.hwnd, 9)
+        self.assertEqual([call.args for call in user.SetForegroundWindow.call_args_list],
+                         [(WINDOW.hwnd,), (WINDOW.hwnd,)])
+        self.assertEqual([call.args for call in user.AttachThreadInput.call_args_list],
+                         [(10, 11, True), (10, 12, True), (10, 12, False), (10, 11, False)])
+
+
+class CrossWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = FakeBackend(control(1, name="Delete Account"))
+        self.server = CompanionServer(headless=True, dry_run=True, uia_backend=self.backend)
+        self.server.uia._foreground = self.server.observation._foreground = lambda: WINDOW
+        self.server.uia._identity = self.server.observation._identity = lambda hwnd: WINDOW
+        self.server.observation._desktop = lambda: DESKTOP
+        self.server.observation._grab = lambda region: Image.new("RGB", region[2:], "red")
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02})
+        self.thread.start()
+        self.addCleanup(self.close_server)
+
+    def close_server(self):
+        self.server.request_shutdown()
+        self.thread.join(5)
+        self.server.server_close()
+        self.assertFalse(self.thread.is_alive())
+
+    def post(self, path, body=None):
+        return request(self.server.port, path, body, self.server.token)
+
+    def test_auto_high_risk_hotkey_and_uia_invoke_skip_checks(self):
+        status, observation = self.post("/observe", {"scope": "active_window"})
+        self.assertEqual(status, 200)
+        with patch.object(self.server.guardian, "check") as check, \
+                patch("companion.server._is_high_risk") as risk, \
+                patch("companion.server._is_high_risk_element") as element_risk:
+            self.assertEqual(self.post("/action", {"guardian": "auto", "method": "hotkey",
+                                                  "arguments": {"keys": ["alt", "f4"]}}),
+                             (200, {"ok": True}))
+            self.assertEqual(self.post("/element_action", {"guardian": "auto", "method": "invoke",
+                "arguments": {"element_id": observation["elements"][0]["id"]}}),
+                (200, {"ok": True, "backend": "uia"}))
+            check.assert_not_called()
+            risk.assert_not_called()
+            element_risk.assert_not_called()
+        self.assertEqual(len(self.server.controller.events), 4)
+        self.assertEqual(self.backend.actions, [(0, "invoke", "invoke", None)])
+
+    def test_window_endpoints_and_atomic_batch_order(self):
+        for endpoint in ("/windows", "/window/activate"):
+            self.assertEqual(request(self.server.port, endpoint)[0], 401)
+        windows = [{"hwnd": "0x65", "title": "Fixture"}]
+        with patch("companion.server.list_windows", return_value=windows) as listing:
+            self.assertEqual(self.post("/windows", {"limit": 1}), (200, {"ok": True, "windows": windows}))
+            listing.assert_called_once_with(limit=1)
+        text = "D:\\测试\\文档.txt\n😀"
+        command = {"kind": "window_action", "method": "activate", "arguments": {"title": "Editor"}}
+        with patch("companion.server.activate_window") as activate, \
+                patch("companion.executor._write_clipboard_utf16") as write, \
+                patch.object(self.server.guardian, "check") as check:
+            self.assertEqual(self.post("/batch", {"guardian": "auto", "commands": [command,
+                {"kind": "action", "method": "click", "arguments": {"x": 20, "y": 30}},
+                {"kind": "action", "method": "paste_text", "arguments": {"text": text}}]}),
+                (200, {"ok": True, "completed": 3, "total": 3}))
+            events = list(self.server.controller.events)
+            self.assertEqual(events[0], ("activate_window", {"title": "Editor"}))
+            self.assertEqual(events[1], ("move", 20, 30))
+            self.assertEqual([event.mi.dwFlags for event in events[2:4]], [0x0002, 0x0004])
+            self.assertEqual(events[4], ("paste_text", text))
+            self.assertEqual(self.post("/window/activate", {"hwnd": "0x65"}),
+                             (200, {"ok": True, "window": None}))
+            self.assertEqual(self.post("/window/activate", {})[0], 400)
+            activate.assert_not_called()
+            write.assert_not_called()
+            check.assert_not_called()
+
+    def test_auto_grid_threshold_frame_pixels_and_include_windows(self):
+        self.backend.elements = [control(i, name=f"Control {i}") for i in range(6)]
+        options = {"scope": "active_window", "format": "png"}
+
+        def observe(**extra):
+            status, result = self.post("/observe", {**options, **extra})
+            self.assertEqual(status, 200, result)
+            return result, Image.open(io.BytesIO(base64.b64decode(result["data"])))
+
+        windows = [{"hwnd": "0x65", "title": "Fixture"}]
+        with patch("companion.server.list_windows", return_value=windows) as listing:
+            low, gridded = observe(include_windows=True)
+            listing.assert_called_once_with()
+        self.assertTrue(low["auto_grid"])
+        self.assertEqual(len(low["elements"]), 6)
+        self.assertEqual(low["windows"], windows)
+        # Physical x=-200 is at encoded x=100; the line blends with the red frame.
+        self.assertNotEqual(gridded.getpixel((100, 30)), (255, 0, 0))
+        self.assertNotEqual(gridded.getpixel((100, 30)), (0, 183, 255))
+        self.assertEqual(gridded.getpixel((50, 30)), (255, 0, 0))
+        clean, image = observe(grid=False)
+        self.assertFalse(clean["auto_grid"])
+        self.assertEqual(image.getpixel((100, 30)), (255, 0, 0))
+        self.assertNotIn("windows", clean)
+        self.backend.elements.append(control(7, name="Seventh"))
+        high, image = observe(grid="auto")
+        self.assertEqual(len(high["elements"]), 7)
+        self.assertFalse(high["auto_grid"])
+        self.assertEqual(image.getpixel((100, 30)), (255, 0, 0))
+        self.assertEqual(high["sha256"], clean["sha256"])
+
+
+if __name__ == "__main__":
+    unittest.main()
