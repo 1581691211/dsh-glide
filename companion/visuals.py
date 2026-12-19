@@ -138,68 +138,55 @@ def _rounded_polygon(points, radii, steps=10):
 
 @lru_cache(maxsize=8)
 def _cursor_base(accent):
-    """Figma / Skydive collaborative pointer: sleek rounded arrow + mini Glide badge."""
+    """Minimal collaborative pointer: clean matte-ink arrow + subtle Glide tag."""
     width, height = 112, 96
     surface = _Surface(width, height)
-    # Crisp, symmetric modern pointer without a clumsy stem; tip at (32, 32).
+    # Crisp, minimal modern pointer (clean geometry, no glow clutter); tip at (32, 32).
     outer_pts = _rounded_polygon(
-        [(30.5, 30.2), (34.4, 56.2), (43.0, 48.2), (55.4, 45.2)],
-        [1.2, 3.0, 2.8, 3.0],
+        [(30.8, 30.5), (32.8, 53.6), (39.6, 47.4), (49.4, 45.8)],
+        [0.9, 2.2, 2.0, 2.2],
         steps=10,
     )
     inner_pts = _rounded_polygon(
-        [(33.0, 33.4), (36.0, 52.2), (42.3, 46.2), (51.5, 44.0)],
-        [0.8, 2.0, 2.0, 2.0],
+        [(32.5, 32.9), (34.1, 50.6), (39.3, 45.8), (46.6, 44.6)],
+        [0.6, 1.5, 1.4, 1.5],
         steps=10,
     )
-    # Subtle top-left sheen facet for depth without visual clutter.
-    facet_pts = _rounded_polygon(
-        [(33.2, 33.8), (36.0, 51.6), (42.0, 46.0)],
-        [0.6, 1.6, 1.4],
-        steps=8,
-    )
-    pill_rect = (46, 51, 99, 71)
+    pill_rect = (45, 50, 87, 67)
 
+    # Soft, realistic drop shadow only — no neon halo.
     shadow = _Surface(width, height)
-    shadow.polygon([(x + 1.5, y + 3.0) for x, y in outer_pts], (0, 0, 0, 150))
-    shadow.rounded((pill_rect[0] + 1, pill_rect[1] + 2.5, pill_rect[2] + 1, pill_rect[3] + 2.5),
-                   10, (0, 0, 0, 145))
-    surface.composite(shadow, blur=3.2)
+    shadow.polygon([(x + 1.0, y + 2.2) for x, y in outer_pts], (0, 0, 0, 115))
+    shadow.rounded((pill_rect[0] + 0.8, pill_rect[1] + 2.0, pill_rect[2] + 0.8, pill_rect[3] + 2.0),
+                   8.5, (0, 0, 0, 110))
+    surface.composite(shadow, blur=2.6)
 
-    halo = _Surface(width, height)
-    halo.polygon(outer_pts, _rgba(accent, 115))
-    surface.composite(halo, blur=4.5)
+    # Matte charcoal fill with crisp uniform white hairline border (macOS / Linear aesthetic).
+    surface.polygon(outer_pts, (255, 255, 255, 252))
+    surface.polygon(inner_pts, (20, 24, 33, 255))
 
-    # Pure white smooth border + luminous core fill.
-    surface.polygon(outer_pts, (255, 255, 255, 255))
-    surface.polygon(inner_pts, _rgba(accent, 255))
-    surface.polygon(facet_pts, (255, 255, 255, 58))
-
-    # Mini frosted "Glide" collaboration name pill at bottom-right.
-    surface.rounded(pill_rect, 10, (14, 22, 38, 236), _rgba(accent, 185), 1.1)
-    surface.ellipse((53, 58.6, 57.8, 63.4), fill=_rgba(accent, 255))
-    surface.text((62, 61.0), "Glide", 10, "#f8fafc", bold=True)
+    # Minimal understated "Glide" micro-tag (no colored dot, no bright neon border).
+    surface.rounded(pill_rect, 8.5, (20, 24, 33, 224), (255, 255, 255, 52), 0.9)
+    surface.text(((pill_rect[0] + pill_rect[2]) / 2, (pill_rect[1] + pill_rect[3]) / 2),
+                 "Glide", 9.5, "#f1f5f9", bold=True, anchor="mm")
     return surface.finish()
 
 
 def render_cursor(pulse=0.0, accent="#22d3ee"):
-    """Return the collaborative pointer and its pixel-accurate tip hotspot.
+    """Return the minimal pointer and its pixel-accurate tip hotspot.
 
-    A pulse of 0 is idle; positive values through 1 expand/fade the ring.
+    A pulse of 0 is idle; positive values through 1 expand/fade a subtle ring.
     """
     hotspot = (32, 32)
     base = _cursor_base(accent)
     if pulse > 0:
         pulse = min(1.0, pulse)
-        radius = 7 + pulse * 20
+        radius = 6 + pulse * 17
         x, y = hotspot
         ring = _Surface(base.width, base.height)
         ring.ellipse((x - radius, y - radius, x + radius, y + radius),
-                     outline=_rgba(accent, round(210 * (1 - pulse))), width=1.6)
-        surface = _Surface(base.width, base.height)
-        surface.composite(ring, blur=1.5)
-        surface.composite(ring)
-        image = surface.finish()
+                     outline=_rgba(accent, round(165 * (1 - pulse))), width=1.25)
+        image = ring.finish()
         image.alpha_composite(base)
         return image, hotspot
     return base.copy(), hotspot
