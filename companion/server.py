@@ -81,6 +81,13 @@ def _is_high_risk(method, arguments):
                                             {"ctrl", "x"}))
 
 
+def _is_non_destructive(method, arguments):
+    """Navigation/read actions skip confirm unless strict per-step mode (trust_seconds=0)."""
+    return method in ("move", "scroll") or (
+        method == "selection" and arguments.get("operation") == "copy"
+    )
+
+
 class CompanionServer(ThreadingHTTPServer):
     """Own a companion session. Construct on the main thread for Tk."""
 
@@ -226,7 +233,9 @@ class CompanionServer(ThreadingHTTPServer):
             return {"ok": False, "decision": "stopped"}
         x_arg, y_arg = arguments.get("x"), arguments.get("y")
         high_risk = _is_high_risk(method, arguments)
-        if guardian == "confirm" or high_risk:
+        non_destructive = _is_non_destructive(method, arguments)
+        needs_confirm = high_risk or (guardian == "confirm" and not (non_destructive and trust_seconds > 0))
+        if needs_confirm:
             # A trust window only covers low-risk actions in this generation.
             with self._trust_lock:
                 trusted = not high_risk and self._trust.get(session, 0.0) >= time.monotonic()

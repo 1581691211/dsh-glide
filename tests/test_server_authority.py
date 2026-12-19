@@ -130,11 +130,11 @@ class ServerAuthorityTests(unittest.TestCase):
     def test_high_risk_actions_require_independent_approval(self):
         policy = {"session": "risk", "trust_seconds": 60, "timeout": 5}
         with ThreadPoolExecutor(max_workers=1) as pool:
-            move = {**policy, "method": "move", "arguments": {"x": 1, "y": 2}}
-            pending = pool.submit(self.post, "/action", move)
+            click = {**policy, "method": "click", "arguments": {"x": 1, "y": 2}}
+            pending = pool.submit(self.post, "/action", click)
             self.server.guardian._decide(self.wait_for_confirmation(), True)
             self.assertEqual(pending.result(5), (200, {"ok": True}))
-            self.assertEqual(self.post("/action", move), (200, {"ok": True}))
+            self.assertEqual(self.post("/action", click), (200, {"ok": True}))
             for method, arguments in (
                     ("selection", {"operation": "cut"}),
                     ("hotkey", {"keys": ["shift", "DELETE"]}),
@@ -222,6 +222,19 @@ class ServerAuthorityTests(unittest.TestCase):
         self.assertEqual(terminal[1]["status"], "unknown_effect")
         self.assertEqual(self.post("/resume"), (200, {"ok": True}))
         self.assertEqual(self.post("/batch", batch), terminal)
+
+    def test_non_destructive_move_scroll_copy_skip_confirm_when_trust_enabled(self):
+        # With default trust window (>0), pure navigation/read actions run smoothly
+        # without prompting, while clicks still ask once and high-risk still asks.
+        for payload in (
+            {"method": "move", "arguments": {"x": 120, "y": 240}, "session": "ux", "trust_seconds": 300},
+            {"method": "scroll", "arguments": {"amount": -3, "horizontal": False}, "session": "ux", "trust_seconds": 300},
+            {"method": "selection", "arguments": {"operation": "copy"}, "session": "ux", "trust_seconds": 300},
+        ):
+            with self.subTest(method=payload["method"]):
+                self.assertEqual(self.post("/action", payload), (200, {"ok": True}))
+                self.assertFalse(self.server.guardian.pending)
+        self.assertEqual(self.server.overlay.cursor, (120, 240))
 
 
 class LocalApprovalTests(unittest.TestCase):

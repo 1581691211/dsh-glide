@@ -271,7 +271,7 @@ class HTTPTests(unittest.TestCase):
                              (200, {"ok": False, "decision": "cancelled"}))
 
     def test_trusted_action_syncs_virtual_cursor_and_clear_trust_revokes(self):
-        action = {"method": "move", "arguments": {"x": 10, "y": 20},
+        action = {"method": "click", "arguments": {"x": 10, "y": 20},
                   "session": "sync-s", "trust_seconds": 60}
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending = pool.submit(self.post, "/action", action)
@@ -279,7 +279,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.post("/guardian/decision", {"decision": "approve"}), (200, {"ok": True}))
             self.assertEqual(pending.result(timeout=5), (200, {"ok": True}))
         self.assertEqual(
-            self.post("/action", {"method": "move", "arguments": {"x": 88, "y": 99},
+            self.post("/action", {"method": "click", "arguments": {"x": 88, "y": 99},
                                   "session": "sync-s", "trust_seconds": 60}),
             (200, {"ok": True}),
         )
