@@ -84,7 +84,9 @@ test('mock routes authorize, enforce methods, and isolate session opt-in without
   assert.equal((await host.route('toggle', { peer: { principal: { kind: 'guest' } } })).status, 403)
   assert.equal((await host.route('toggle', { body: { enabled: 'yes' } })).status, 400)
   assert.equal((await host.route('toggle', { body: { guardian: 'invalid' } })).status, 400)
+  assert.equal((await host.route('toggle', { body: { trustSeconds: -5 } })).status, 400)
   assert.equal((await host.route('toggle', { body: { enabled: true } })).enabled, true)
+  assert.equal((await host.route('toggle', { body: { trustSeconds: 300 } })).trustSeconds, 300)
   assert.equal((await host.route('toggle', { body: { guardian: 'auto' } })).guardian, 'auto')
   assert.equal((await host.route('toggle', { body: { guardian: 'confirm' } })).guardian, 'confirm')
   assert.equal((await host.call('session')).enabled, true)
@@ -174,6 +176,28 @@ test('config-enabled live plugin controls and annotates, then stop/resume and un
   assert.equal(host.tools.size, 0)
   assert.equal(host.routes.size, 0)
   assertExited(restarted)
+})
+
+test('guardianTrustSeconds accepts whole seconds and rejects anything else', async t => {
+  for (const bad of [-1, 1.5, 3601, '60', true]) {
+    const host = mockContext()
+    const warn = console.warn
+    let message = ''
+    console.warn = value => { message += String(value) }
+    try {
+      apply(host.ctx, { enabled: true, guardianTrustSeconds: bad })
+    } finally {
+      console.warn = warn
+    }
+    assert.match(message, /guardianTrustSeconds/)
+    // A rejected configuration registers nothing.
+    assert.equal(host.tools.size, 0)
+    await host.dispose()
+  }
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { enabled: true, guardianTrustSeconds: 60 })
+  assert(host.tools.size > 0)
 })
 
 test('default guardian confirms instead of executing automatically, and unload cancels it', async t => {

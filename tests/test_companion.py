@@ -188,7 +188,10 @@ class HTTPTests(unittest.TestCase):
         for invalid in ({"method": "reset_stop"}, {"method": "_send"},
                         {"method": "move", "arguments": []}, {"method": "move"},
                         {"method": "click", "guardian": "invalid"},
-                        {"method": "click", "timeout": -1}):
+                        {"method": "click", "timeout": -1},
+                        {"method": "click", "trust_seconds": -1},
+                        {"method": "click", "trust_seconds": 4000},
+                        {"method": "click", "session": 7}):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.post("/action", invalid)[0], 400)
         self.assertEqual(self.post("/guardian/decision", {"decision": "approve"})[0], 409)
@@ -211,6 +214,98 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.post("/action", {**action, "timeout": 0}),
                          (200, {"ok": False, "decision": "timeout"}))
         self.assertEqual(list(self.server.controller.events), [("move", 7, 6)])
+
+    def test_confirm_trust_window_covers_the_batch(self):
+        action = {"method": "click", "arguments": {"x": 3, "y": 4},
+                  "session": "s1", "trust_seconds": 5}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", action)
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "approve"}),
+                             (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5), (200, {"ok": True}))
+        # Later actions in the same session run without a second prompt.
+        self.assertEqual(self.post("/action", {**action, "arguments": {"x": 5, "y": 6}}),
+                         (200, {"ok": True}))
+        self.assertFalse(self.server.guardian.pending)
+        # Another session still has to confirm.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", {**action, "session": "s2", "timeout": 5})
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "cancel"}),
+                             (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5),
+                             (200, {"ok": False, "decision": "cancelled"}))
+        # A zero window keeps asking every time.
+        again = {**action, "trust_seconds": 0}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", {**again, "session": "s3", "timeout": 5})
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "approve"}),
+                             (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5), (200, {"ok": True}))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", {**again, "session": "s3", "timeout": 5})
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "cancel"}),
+                             (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5),
+                             (200, {"ok": False, "decision": "cancelled"}))
+
+    def test_stop_clears_the_trust_window(self):
+        action = {"method": "click", "arguments": {"x": 1, "y": 2},
+                  "session": "s1", "trust_seconds": 60}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", action)
+            self.wait_for_confirmation()
+            self.post("/guardian/decision", {"decision": "approve"})
+            self.assertEqual(pending.result(timeout=5), (200, {"ok": True}))
+        self.assertEqual(self.post("/stop"), (200, {"ok": True}))
+        self.assertEqual(self.post("/resume"), (200, {"ok": True}))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", {**action, "timeout": 5})
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "cancel"}),
+                             (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5),
+                             (200, {"ok": False, "decision": "cancelled"}))
+
+    def test_trusted_action_syncs_virtual_cursor_and_clear_trust_revokes(self):
+        action = {"method": "move", "arguments": {"x": 10, "y": 20},
+                  "session": "sync-s", "trust_seconds": 60}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", action)
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "approve"}), (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5), (200, {"ok": True}))
+        self.assertEqual(
+            self.post("/action", {"method": "move", "arguments": {"x": 88, "y": 99},
+                                  "session": "sync-s", "trust_seconds": 60}),
+            (200, {"ok": True}),
+        )
+        self.assertEqual(self.server.overlay.cursor, (88, 99))
+        self.assertEqual(self.post("/trust/clear", {"session": "sync-s"}), (200, {"ok": True}))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.post, "/action", {**action, "timeout": 5})
+            self.wait_for_confirmation()
+            self.assertEqual(self.post("/guardian/decision", {"decision": "cancel"}), (200, {"ok": True}))
+            self.assertEqual(pending.result(timeout=5), (200, {"ok": False, "decision": "cancelled"}))
+
+    def test_stop_racing_approval_never_leaves_ghost_trust_window(self):
+        original_check = self.server.guardian.check
+        def approve_then_stop(x, y, timeout=30):
+            self.server.stop_actions()
+            return "approved"
+        self.server.guardian.check = approve_then_stop
+        try:
+            status, body = self.post("/action", {
+                "method": "click", "arguments": {"x": 5, "y": 6},
+                "session": "race-s", "trust_seconds": 600,
+            })
+            self.assertEqual((status, body), (200, {"ok": False, "decision": "stopped"}))
+            self.assertNotIn("race-s", self.server._trust)
+        finally:
+            self.server.guardian.check = original_check
 
     def test_stop_releases_inputs_and_denies_later_actions(self):
         action = {"method": "down", "guardian": "auto"}

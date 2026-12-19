@@ -78,10 +78,11 @@ clear
 ## Security & Guardian Model
 
 - **Session-gated by default**: Desktop control starts `off` until explicitly enabled from the DSH composer pill.
-- **Two-phase confirmation (`guardian: "confirm"`)**:
+- **Two-phase confirmation (`guardian: "confirm"`) & Session Trust Window**:
   1. The virtual cursor glides to the target coordinate.
   2. A compact `Confirm / Cancel` review bar appears next to the target.
   3. Real `SendInput` fires **only** after explicit approval; concurrent overlapping checks are rejected (`409 GuardianBusy`).
+  4. **Trust window (`guardianTrustSeconds`, default `0`)**: Set a session trust window (`0–3600s`, configurable in `cordis.patch.yml` or directly from the Glide composer popover: `Per-step / 1m / 5m / 10m`) so one confirmation covers the rest of a multi-step batch. Emergency `/stop` or disabling Glide clears the window immediately. Switch to `guardian: "auto"` for zero-prompt runs.
 - **Stuck-input protection (`InputGuard`)**: Every `down` transition is tracked; emergency `/stop` or TaskPill **Stop** cancels pending checks, releases every held button/key in reverse order, and clears annotations.
 - **Loopback-only IPC**: The companion binds strictly to `127.0.0.1` on an ephemeral port with a per-launch 32-byte random Bearer token compared via constant-time HMAC digest.
 

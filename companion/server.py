@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
@@ -40,6 +41,9 @@ class CompanionServer(ThreadingHTTPServer):
         self.shutdown_event = threading.Event()
         self._stopped = threading.Event()
         self._stop_lock = threading.RLock()
+        # Session id -> monotonic deadline the user already approved once.
+        self._trust = {}
+        self._trust_lock = threading.Lock()
         super().__init__((host, port), CompanionHandler)
         try:
             self.controller = InputController(dry_run=dry_run)
@@ -57,7 +61,8 @@ class CompanionServer(ThreadingHTTPServer):
         return {"ok": True, "pid": os.getpid(), "version": __version__,
                 "dry_run": self.dry_run, "headless": self.headless}
 
-    def action(self, method, arguments=None, guardian="confirm", timeout=30):
+    def action(self, method, arguments=None, guardian="confirm", timeout=30,
+               trust_seconds=0, session=None):
         if not isinstance(method, str) or method not in ACTION_METHODS:
             raise ValueError("unknown action method")
         if arguments is None:
@@ -67,20 +72,47 @@ class CompanionServer(ThreadingHTTPServer):
         if guardian not in ("confirm", "auto"):
             raise ValueError("guardian must be confirm or auto")
         number(timeout, "timeout", 0, 300)
+        number(trust_seconds, "trust_seconds", 0, 3600)
+        if session is None:
+            session = ""
+        elif not isinstance(session, str):
+            raise ValueError("session must be a string")
         action = getattr(self.controller, method)
         inspect.signature(action).bind(**arguments)
 
         if self._stopped.is_set():
             return {"ok": False, "decision": "stopped"}
+        x_arg, y_arg = arguments.get("x"), arguments.get("y")
         if guardian == "confirm":
-            x, y = arguments.get("x"), arguments.get("y")
-            if x is None and y is None:
-                x, y = self.overlay.cursor or (0, 0)
-            integer(x, "x")
-            integer(y, "y")
-            decision = self.guardian.check(x, y, timeout)
-            if decision != "approved":
-                return {"ok": False, "decision": decision}
+            # One approval covers the rest of the batch inside trust_seconds.
+            with self._trust_lock:
+                trusted = self._trust.get(session, 0.0) >= time.monotonic()
+            if not trusted:
+                x, y = x_arg, y_arg
+                if x is None and y is None:
+                    x, y = self.overlay.cursor or (0, 0)
+                integer(x, "x")
+                integer(y, "y")
+                decision = self.guardian.check(x, y, timeout)
+                if decision != "approved":
+                    return {"ok": False, "decision": decision}
+                if trust_seconds:
+                    # Lock order (_stop_lock -> _trust_lock) matches stop_actions() so
+                    # a concurrent emergency stop can never be overwritten by a stale
+                    # approval granting a ghost trust window.
+                    with self._stop_lock:
+                        if self._stopped.is_set():
+                            return {"ok": False, "decision": "stopped"}
+                        with self._trust_lock:
+                            self._trust[session] = time.monotonic() + trust_seconds
+            elif x_arg is not None and y_arg is not None:
+                integer(x_arg, "x")
+                integer(y_arg, "y")
+                self.overlay.move(x_arg, y_arg)
+        elif x_arg is not None and y_arg is not None:
+            integer(x_arg, "x")
+            integer(y_arg, "y")
+            self.overlay.move(x_arg, y_arg)
 
         try:
             if self._stopped.is_set():
@@ -93,6 +125,8 @@ class CompanionServer(ThreadingHTTPServer):
     def stop_actions(self):
         with self._stop_lock:
             self._stopped.set()
+            with self._trust_lock:
+                self._trust.clear()
             self.controller.request_stop()
             self.guardian.stop()
             try:
@@ -100,6 +134,15 @@ class CompanionServer(ThreadingHTTPServer):
             finally:
                 self.overlay.clear()
                 self.overlay.set_pill("Stopped", True, True)
+
+    def clear_trust(self, session=None):
+        if session is not None and not isinstance(session, str):
+            raise ValueError("session must be a string")
+        with self._trust_lock:
+            if session is None:
+                self._trust.clear()
+            else:
+                self._trust.pop(session, None)
 
     def resume_actions(self):
         with self._stop_lock:
@@ -199,6 +242,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             "/pill": server.overlay.set_pill,
             "/stop": server.stop_actions,
             "/resume": server.resume_actions,
+            "/trust/clear": server.clear_trust,
         }
         if self.path in callbacks:
             callbacks[self.path](**body)
