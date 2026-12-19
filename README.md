@@ -97,10 +97,15 @@ No DSH restart required — see the transparent canvas, virtual cursor, TaskPill
 python scripts/demo_overlay.py
 ```
 
-### 2. Install into DeepSeek Harness (Local Development Link)
+### 2. Install into DeepSeek Harness
+
+- **DSH Desktop (Electron)**: Open **Settings → Plugins → Install**, and enter the local junction link:
+  - `link:D:/Projects/dsh-glide` *(recommended for live development — creates a junction so edits apply immediately without copying files; use `npm pack` + `.tgz` for distributable snapshots)*
+  *(Note: the `desktop` profile is managed exclusively by the Electron app, so `dsh plugin --profile desktop` is intentionally blocked by the CLI.)*
+- **DSH Web profile (CLI)**:
 
 ```powershell
-dsh plugin --profile desktop add link:D:\Projects\dsh-glide
+dsh plugin --profile web add link:D:\Projects\dsh-glide
 ```
 
 Then restart/reload DSH and click the **Glide** pill on the left side of the conversation composer.

@@ -95,10 +95,15 @@ clear
 python scripts/demo_overlay.py
 ```
 
-### 2. 本地链接安装到 DeepSeek Harness
+### 2. 安装到 DeepSeek Harness
+
+- **DSH Desktop（桌面客户端）**：打开 **设置 → 插件 → 安装插件**，填入本地链接路径：
+  - `link:D:/Projects/dsh-glide` *（推荐开发模式：通过 Junction 直接挂载源码目录，修改代码实时生效不产生副本；分发时可用 `npm pack` 生成 `.tgz` 安装）*
+  *（注：`desktop` profile 由 Electron 桌面端独占管理，CLI 不允许直接操作 `--profile desktop`。）*
+- **DSH Web 模式（CLI）**：
 
 ```powershell
-dsh plugin --profile desktop add link:D:\Projects\dsh-glide
+dsh plugin --profile web add link:D:\Projects\dsh-glide
 ```
 
 重载 DSH 后，点击对话输入框左侧的 **Glide 桌面** 胶囊即可开关及切换 Guardian 模式。

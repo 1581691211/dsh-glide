@@ -25,7 +25,8 @@ function mockContext(services = ['tools', 'webServer']) {
     ctx, tools, routes,
     async dispose() { for (const dispose of disposers.splice(0).reverse()) await dispose?.() },
     call(name, args = {}, id = 'a', signal = new AbortController().signal) {
-      return tools.get(`glide_${name}`).execute(args, { agent: { sessionId: id }, signal })
+      // Mirrors DSH's real ToolRunContext: Agent is `{ id }`.
+      return tools.get(`glide_${name}`).execute(args, { agent: { id }, signal })
     },
     async route(operation, { method = operation === 'state' ? 'GET' : 'POST', id = 'a', body = {}, peer } = {}) {
       const path = `/dsh-glide/${operation}`
@@ -179,4 +180,50 @@ test('default guardian confirms instead of executing automatically, and unload c
   await host.dispose()
   assert.equal((await pending).ok, false)
   assertExited(pid)
+})
+
+test('glide_observe attaches inline image block for real Agent { id } via sessions & agentDefaultModel', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  const resolvedCalls = []
+  const savedImages = []
+  host.ctx.sessions = new Map([
+    ['vision-session', { header: { config: { provider: 'p-session', model: 'm-vision' } } }],
+  ])
+  host.ctx.agentDefaultModel = {
+    currentSelection: () => ({ provider: 'p-default', model: 'm-text-only' }),
+  }
+  host.ctx.llm = {
+    async resolveModelInfo(provider, model) {
+      resolvedCalls.push({ provider, model })
+      return { inputModalities: model === 'm-vision' ? ['text', 'image'] : ['text'] }
+    },
+  }
+  host.ctx.attachments = {
+    async saveImages(images) {
+      savedImages.push(...images)
+      return [{ id: 'att-1', mediaType: images[0].mediaType }]
+    },
+  }
+  apply(host.ctx, { enabled: true, companion })
+
+  const visionResult = await host.call('observe', { scale: 0.25, format: 'jpeg', quality: 60 }, 'vision-session')
+  assert.equal(visionResult.ok, true)
+  assert.deepEqual(visionResult.attachment, { id: 'att-1', mediaType: 'image/jpeg' })
+  assert.equal(visionResult.imageNotice, undefined)
+  assert.equal(savedImages.length, 1)
+  assert(Buffer.isBuffer(savedImages[0].data) && savedImages[0].data.length > 0)
+  const blocks = host.tools.get('glide_observe').output.render({}, visionResult)
+  assert.equal(blocks.length, 2)
+  assert.equal(blocks[1].type, 'image')
+  assert.deepEqual(blocks[1].attachment, { id: 'att-1', mediaType: 'image/jpeg' })
+
+  const textResult = await host.call('observe', { scale: 0.25, format: 'jpeg', quality: 60 }, 'default-session')
+  assert.equal(textResult.ok, true)
+  assert.equal(textResult.attachment, undefined)
+  assert.match(textResult.imageNotice, /canonical result/)
+  assert.deepEqual(resolvedCalls, [
+    { provider: 'p-session', model: 'm-vision' },
+    { provider: 'p-default', model: 'm-text-only' },
+  ])
 })

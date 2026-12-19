@@ -10,8 +10,15 @@ Demonstrates (in dry-run mode — no real mouse/keyboard clicks are emitted):
   4. Guardian two-phase confirmation bar near the target point
 """
 
+import sys
 import threading
 import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from companion.capture import desktop_bounds
 from companion.server import CompanionServer
 
