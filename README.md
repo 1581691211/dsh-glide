@@ -4,7 +4,7 @@
   <b>简体中文</b> · <a href="./README.en.md">English</a>
 </p>
 
-**受 Skydive 启发的 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai) 桌面协同插件：实时看屏、全屏透明画布标注、虚拟光标预演、目标窗口黄色发光边框与可切换安全代操。**
+**为 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai) 打造的 AI 桌面协作层：实时看屏、透明画布标注、虚拟光标预演、目标窗口黄色发光边框与随时可接管的安全代操。**
 
 ![DSH-Glide 跨窗口透明标注与虚拟光标实机演示](./docs/assets/demo.gif)
 
@@ -14,6 +14,31 @@
 ![DSH-Glide 逐像素 Alpha 视觉引擎预览](./docs/assets/visual-preview.png)
 
 </details>
+
+---
+
+## 30 秒上手
+
+1. 打开 **DSH 桌面端 → 设置 → 插件 → 安装插件**，输入：
+   ```text
+   github:1581691211/dsh-glide
+   ```
+   *(Web 版 CLI：`dsh plugin --profile web add github:1581691211/dsh-glide`；需 Windows 10/11 + Python 3.10+ + `pip install Pillow`)*
+2. 点击对话输入框左侧的 **「Glide 桌面」** 胶囊开启本会话权限（首次开启可一次性选择默认模式，也可随时切换）。
+3. 直接发送下面任意一句话即可立即体验：
+   - **指导模式（只指给你看，不动鼠标）**：`「帮我观察当前窗口，用透明画布标出提交/保存按钮并写上说明，不要帮我点击」`
+   - **协作模式（AI 预演，你点头放行）**：在菜单切到 **两阶段确认** 后说 `「切换到记事本，把这段会议纪要整理后贴进去」`
+   - **自动模式（连续执行，双击 Esc 秒停）**：`「帮我切到记事本，先用青色框标出编辑区，再把这段待办清单粘贴进去」`
+
+---
+
+## 三种 AI 桌面协作模式
+
+| 模式 | 用户体验 | 对应机制 |
+|---|---|---|
+| **指导模式** | AI 在透明画布上框出目标、写出步骤讲解，**绝不碰键鼠**，由你亲自操作 | `glide_annotate`（只读点击穿透覆层） |
+| **协作模式** | AI 移动虚拟光标指向目标并弹出 **Guardian 确认卡片**，关键动作由你点头放行 | `guardian: "confirm"` + 300s 会话信任窗口 + 高危独立确认 |
+| **自动模式** | AI 连续完成跨窗口任务，黄色发光边框标明当前操作窗口，实体鼠标自动归还，**双击 Esc 随时秒停** | `guardian: "auto"` + UIA 无鼠标优先 + `sessionController.cancel` 联动取消 |
 
 ---
 
@@ -95,7 +120,7 @@ clear
 - **丝滑免确认模式（`guardian: "auto"`）**：
   - 整批动作零弹窗连续执行，配合 120ms 虚拟光标滑行、青色点击涟漪与顶部 `TaskPill` 实时状态指示（中文系统/界面自动显示「执行中 / 急停 / 已急停 · 双击 Esc」，也可通过 `GLIDE_LANG=zh|en` 手动覆盖）。
   - **不抢鼠标 + 全局双击 `Esc` 联动秒停**：原生控件优先走无鼠标 Windows UIA；坐标点击后会短等约 25ms 让目标应用处理完消息，且仅在用户未挪动鼠标时自动归还实体指针。需要叫停时**全局双击 `Esc`**（`WH_KEYBOARD_LL`）或点击顶部 `TaskPill` **急停** 立即撤销伴随执行权、拦截所有后续伴随接口，并**通过 DSH 官方 `sessionController.cancel` 直接取消当前 Agent 回合**，同时隐藏虚拟光标与黄色边框并释放所有按键（也支持 `--takeover` 开启晃动鼠标自动暂停）。
-  - **目标窗口绑定与服务端超时预算**：每个 `/batch` 自动绑定当前目标窗口身份（`HWND + PID + 创建时间`，`activate` 显式更新绑定），若键鼠发送前前台窗口漂移则立即中止并报 `stale_target`；同时传入 `deadline_ms` 服务端预算，防止客户端超时后伴随侧继续遗留执行。
+  - **目标窗口绑定、坐标越界拦截与服务端超时预算**：每个 `/batch` 初始绑定至最近观察的目标窗口身份（`HWND + PID + 创建时间`，仅在显式 `activate` 时切换绑定）；若观察到执行间前台窗口漂移，或点击坐标落在目标窗口边界之外，均立即中止并报 `stale_target`。同时 `deadline_ms` 超时预算全程穿透至 Guardian 确认期与执行前校验，超期即撤权，绝不出现“超时后仍补打一枪”。
 - **两阶段确认模式（`guardian: "confirm"`）**：
   - 虚拟光标滑至目标旁弹出 `确认 / 取消`（英文界面为 `Confirm / Cancel`）浮卡，底层通过 `GetCurrentInputMessageSource` 仅接受真实硬件点击，拒绝脚本伪造放行；
   - **会话信任窗口（`guardianTrustSeconds`，默认 `300` 秒）**：确认一次后窗口内低风险动作免重复弹窗，高危快捷键或高危 UIA 名称仍独立确认。
@@ -178,8 +203,9 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 - [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认与信任窗口、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
 - [x] **Phase 2**：Skydive 级逐像素 Alpha 视觉引擎（极简协作光标、中英自适应磨砂玻璃胶囊与 Guardian 浮卡）+ Win32 原生录音与可插拔离线/云端语音转写回填
 - [x] **Phase 3（v0.3.0–v0.3.1 极速与权限内核）**：常驻 Win32 GDI 复帧截屏 + `DisplayFrameFence`、单次 `/batch` 流水线、单写者 `ActionScheduler` + `generation`/`command_id` 幂等、全局双击 `Esc` 急停、物理鼠标接管暂停与本地输入源校验
-- [x] **Phase 4A（v0.4.0–v0.4.5 语义定位与体验精修）**：`WindowIdentity`、64 MiB `FrameStore`、零依赖 `ctypes` COM MTA `UIAWorker`、语义 DSL（`invoke`/`focus`/`set_value`）、黄色目标窗口边框、服务端超时预算、目标窗口防漂移与全链路中英双语自适应
-- [ ] **Phase 4B（v0.5.0+）**：条件化 Batch（`wait_for`/`assert`）、WGC 私密窗口捕获与本地 OCR、DSH 内可选 Gemini Live 实时语音模式
+- [x] **Phase 4A（v0.4.0–v0.4.6 语义定位、安全加固与双语打磨）**：`WindowIdentity`、64 MiB `FrameStore`、零依赖 `ctypes` COM MTA `UIAWorker`、语义 DSL、黄色目标窗口边框、观察-执行窗口绑定与坐标越界拦截、Guardian 截止时间撤权与全链路中英双语自适应
+- [ ] **Phase 4B（v0.5.0）**：条件化 Batch（`wait_for`/`assert`）、WGC 窗口级隐私捕获与本地 OCR
+- [ ] **Phase 5（v0.6.0）**：可复用桌面工作流（将成功验证的多步协作流程保存为可回放动作模板）
 
 ## 开源协议
 

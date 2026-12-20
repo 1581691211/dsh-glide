@@ -42,11 +42,19 @@ _MOUSE_BUTTON_ZH = {"left": "左键", "right": "右键", "middle": "中键"}
 _SELECTION_ZH = {"copy": "复制", "cut": "剪切", "paste": "粘贴", "select_all": "全选"}
 
 
-def _detect_system_locale():
+def env_locale():
+    """Return explicit user override from GLIDE_LANG / GLIDE_LOCALE, or None."""
     for env_key in ("GLIDE_LANG", "GLIDE_LOCALE"):
         value = os.environ.get(env_key, "").strip().lower()
         if value:
             return "zh" if value.startswith("zh") else "en"
+    return None
+
+
+def _detect_system_locale():
+    override = env_locale()
+    if override is not None:
+        return override
     if sys.platform == "win32":
         try:
             lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())

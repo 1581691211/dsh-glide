@@ -8,7 +8,7 @@ import time
 
 from .capture import desktop_bounds, enable_dpi_awareness, integer, number
 from .layered import LayeredDesktop, LayeredWindow
-from .visuals import (ANNOTATION_MARGIN, render_box_annotation, render_cursor,
+from .visuals import (ANNOTATION_MARGIN, env_locale, render_box_annotation, render_cursor,
                       render_guardian, render_pill, render_text_annotation,
                       render_window_border_edges, resolve_locale)
 
@@ -598,7 +598,11 @@ class Overlay:
             if auto_hide is not None:
                 self.pill_auto_hide = auto_hide
             if locale is not None:
-                self.locale = resolve_locale(locale)
+                # Explicit GLIDE_LANG / GLIDE_LOCALE env var always takes precedence
+                # over automatic DSH client locale sync.
+                self.locale = env_locale() or resolve_locale(locale)
+            elif self.locale is not None and env_locale() is not None:
+                self.locale = env_locale()
             self._post(self._update_pill, self.pill.copy(), self.pill_auto_hide, self.locale)
 
     def _update_pill(self, state, auto_hide, locale):

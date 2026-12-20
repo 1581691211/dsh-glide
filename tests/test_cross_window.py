@@ -4,6 +4,7 @@ import base64
 import ctypes
 import io
 import threading
+import time
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
@@ -270,6 +271,100 @@ class CrossWindowTests(unittest.TestCase):
             self.assertEqual(res["ok"], False)
             self.assertEqual(res["error"], "stale_target")
             execute.assert_not_called()
+        finally:
+            server.server_close()
+
+    def test_v046_guardian_approval_after_batch_deadline_aborts_without_executing(self):
+        server = CompanionServer(headless=True, dry_run=True)
+        seen_timeouts = []
+        try:
+            def slow_approve(x, y, timeout, summary=None, speed=None):
+                seen_timeouts.append(timeout)
+                time.sleep(0.08)
+                return "approved"
+
+            with patch.object(server.guardian, "check", side_effect=slow_approve), \
+                    patch.object(server.controller, "execute") as execute:
+                res = server.batch(
+                    [{"kind": "action", "method": "paste_text", "arguments": {"text": "TOO_LATE"}}],
+                    guardian="confirm",
+                    timeout=30,
+                    trust_seconds=300,
+                    session="deadline-s",
+                    deadline_ms=50,
+                )
+            self.assertEqual(res["ok"], False)
+            self.assertEqual(res["decision"], "timeout")
+            self.assertEqual(res["completed"], 0)
+            self.assertEqual(len(seen_timeouts), 1)
+            self.assertLessEqual(seen_timeouts[0], 0.1)
+            execute.assert_not_called()
+            self.assertNotIn("deadline-s", server._trust)
+        finally:
+            server.server_close()
+
+    def test_v046_observe_to_batch_window_drift_aborts_and_explicit_activate_recovers(self):
+        from types import SimpleNamespace
+        from companion.observation import WindowIdentity
+        win_a = WindowIdentity(hwnd=101, pid=1001, process_create_time=1,
+                               process="notepad.exe", title="Notes", bounds_px=(100, 100, 600, 400))
+        win_b = WindowIdentity(hwnd=202, pid=2002, process_create_time=2,
+                               process="terminal.exe", title="PowerShell", bounds_px=(100, 100, 600, 400))
+        server = CompanionServer(headless=True, dry_run=False)
+        try:
+            with server._observations_lock:
+                server._observations["obs-1"] = SimpleNamespace(observation_id="obs-1", window=win_a)
+            # User switched foreground to win_b AFTER observe() and BEFORE batch() started.
+            with patch("companion.server.get_foreground_window", return_value=win_b), \
+                    patch.object(server.controller, "execute") as execute:
+                res = server.batch(
+                    [{"kind": "action", "method": "paste_text", "arguments": {"text": "SECRET"}}],
+                    guardian="auto",
+                )
+            self.assertEqual(res["ok"], False)
+            self.assertEqual(res["error"], "stale_target")
+            execute.assert_not_called()
+
+            # Explicit activate re-binds to win_b and succeeds cleanly.
+            with patch("companion.server.activate_window", return_value=win_b), \
+                    patch("companion.server.get_foreground_window", return_value=win_b), \
+                    patch.object(server.controller, "execute") as execute:
+                res2 = server.batch(
+                    [
+                        {"kind": "window_action", "method": "activate", "arguments": {"title": "PowerShell"}},
+                        {"kind": "action", "method": "paste_text", "arguments": {"text": "INTENDED"}},
+                    ],
+                    guardian="auto",
+                )
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(res2["completed"], 2)
+            execute.assert_called_once()
+        finally:
+            server.server_close()
+
+    def test_v046_click_outside_bound_window_bounds_is_blocked(self):
+        from companion.observation import WindowIdentity
+        win_a = WindowIdentity(hwnd=101, pid=1001, process_create_time=1,
+                               process="notepad.exe", title="Notes", bounds_px=(100, 100, 400, 300))
+        server = CompanionServer(headless=True, dry_run=False)
+        try:
+            with patch("companion.server.get_foreground_window", return_value=win_a), \
+                    patch.object(server.controller, "execute") as execute:
+                outside = server.batch(
+                    [{"kind": "action", "method": "click", "arguments": {"button": "left", "x": 50, "y": 50}}],
+                    guardian="auto",
+                )
+                self.assertEqual(outside["ok"], False)
+                self.assertEqual(outside["error"], "stale_target")
+                self.assertEqual(outside.get("reason"), "target_outside_window")
+                execute.assert_not_called()
+
+                inside = server.batch(
+                    [{"kind": "action", "method": "click", "arguments": {"button": "left", "x": 250, "y": 200}}],
+                    guardian="auto",
+                )
+                self.assertTrue(inside["ok"], inside)
+                execute.assert_called_once()
         finally:
             server.server_close()
 

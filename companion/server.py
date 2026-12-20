@@ -115,6 +115,19 @@ def _element_error(status):
     return {"ok": False, "error": status}
 
 
+def _point_in_bounds(x, y, bounds_px):
+    if not bounds_px or len(bounds_px) != 4:
+        return True
+    bx, by, bw, bh = bounds_px
+    if bw <= 0 or bh <= 0:
+        return True
+    return bx <= x < bx + bw and by <= y < by + bh
+
+
+def _deadline_expired(deadline):
+    return deadline is not None and time.monotonic() >= deadline
+
+
 class CompanionServer(ThreadingHTTPServer):
     """Own a companion session. Construct on the main thread for Tk."""
 
@@ -315,7 +328,8 @@ class CompanionServer(ThreadingHTTPServer):
             command_id, expected_generation, {"ok": False, "decision": "stopped"})
 
     def _action(self, method, arguments=None, guardian="confirm", timeout=30,
-                trust_seconds=0, session="", speed=None, *, cancel, bound_window=None):
+                trust_seconds=0, session="", speed=None, *, cancel, bound_window=None,
+                deadline=None):
         if not isinstance(method, str) or method not in ACTION_METHODS:
             raise ValueError("unknown action method")
         if arguments is None:
@@ -332,24 +346,33 @@ class CompanionServer(ThreadingHTTPServer):
 
         if cancel.is_set() or self._stopped.is_set():
             return {"ok": False, "decision": "stopped"}
+        if _deadline_expired(deadline):
+            return {"ok": False, "decision": "timeout"}
         x_arg, y_arg = arguments.get("x"), arguments.get("y")
         high_risk = guardian == "confirm" and _is_high_risk(method, arguments)
         non_destructive = _is_non_destructive(method, arguments)
         refusal = self._authorize_action(
             guardian, timeout, trust_seconds, session, speed, cancel, high_risk, non_destructive,
-            x_arg, y_arg, lambda x, y: _action_summary(method, arguments, x, y))
+            x_arg, y_arg, lambda x, y: _action_summary(method, arguments, x, y),
+            deadline=deadline)
         if refusal is not None:
             return refusal
 
         try:
-            if not self._wait_for_cursor_glide(x_arg, y_arg, speed, cancel):
+            if not self._wait_for_cursor_glide(x_arg, y_arg, speed, cancel, deadline=deadline):
                 return {"ok": False, "decision": "stopped"}
             if cancel.is_set() or self._stopped.is_set():
                 raise InputStopped("input stopped")
+            if _deadline_expired(deadline):
+                return {"ok": False, "decision": "timeout"}
             if not self.dry_run and bound_window is not None and method in WINDOW_BOUND_METHODS:
                 current_fg = get_foreground_window()
                 if current_fg is None or current_fg.key != bound_window.key:
                     return _element_error("stale_target")
+                if x_arg is not None and y_arg is not None:
+                    bounds = getattr(current_fg, "bounds_px", None) or getattr(bound_window, "bounds_px", None)
+                    if not _point_in_bounds(x_arg, y_arg, bounds):
+                        return {**_element_error("stale_target"), "reason": "target_outside_window"}
             self._highlight_active_window(bound_window)
             self.controller.execute(action, arguments)
             if method in ("click", "double_click", "mouse_down"):
@@ -376,33 +399,43 @@ class CompanionServer(ThreadingHTTPServer):
         except Exception:
             pass
 
-    def _wait_for_cursor_glide(self, x_arg, y_arg, speed, cancel):
+    def _wait_for_cursor_glide(self, x_arg, y_arg, speed, cancel, deadline=None):
         """Let the live virtual cursor finish gliding before SendInput snaps the OS pointer."""
         if self.dry_run or self.overlay.headless or x_arg is None or y_arg is None:
             return True
         duration = min(cursor_duration(speed), 0.25)
         if duration <= 0:
             return True
-        deadline = time.monotonic() + duration
+        glide_end = time.monotonic() + duration
+        if deadline is not None:
+            glide_end = min(glide_end, deadline)
         while True:
             if cancel.is_set() or self._stopped.is_set():
                 return False
-            remaining = deadline - time.monotonic()
+            remaining = glide_end - time.monotonic()
             if remaining <= 0:
                 return True
             if self._stopped.wait(min(remaining, 0.015)):
                 return False
 
     def _authorize_action(self, guardian, timeout, trust_seconds, session, speed, cancel,
-                          high_risk, non_destructive, x_arg, y_arg, describe):
+                          high_risk, non_destructive, x_arg, y_arg, describe, deadline=None):
         if cancel.is_set() or self._stopped.is_set():
             return {"ok": False, "decision": "stopped"}
+        if _deadline_expired(deadline):
+            return {"ok": False, "decision": "timeout"}
         needs_confirm = guardian == "confirm" and (high_risk or not (non_destructive and trust_seconds > 0))
         if needs_confirm:
             # A trust window only covers low-risk actions in this generation.
             with self._trust_lock:
                 trusted = not high_risk and self._trust.get(session, 0.0) >= time.monotonic()
             if not trusted:
+                effective_timeout = timeout
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return {"ok": False, "decision": "timeout"}
+                    effective_timeout = min(timeout, remaining)
                 x, y = x_arg, y_arg
                 if x is None and y is None:
                     x, y = self.overlay.cursor or (0, 0)
@@ -422,24 +455,26 @@ class CompanionServer(ThreadingHTTPServer):
                 # expose the original three-argument signature. Bind before
                 # calling so an internal TypeError cannot replay a decision.
                 try:
-                    inspect.signature(check).bind(x, y, timeout, summary=summary, speed=speed)
+                    inspect.signature(check).bind(x, y, effective_timeout, summary=summary, speed=speed)
                 except (TypeError, ValueError):
                     try:
-                        inspect.signature(check).bind(x, y, timeout, summary=summary)
+                        inspect.signature(check).bind(x, y, effective_timeout, summary=summary)
                     except (TypeError, ValueError):
-                        decision = check(x, y, timeout)
+                        decision = check(x, y, effective_timeout)
                     else:
-                        decision = check(x, y, timeout, summary=summary)
+                        decision = check(x, y, effective_timeout, summary=summary)
                 else:
-                    decision = check(x, y, timeout, summary=summary, speed=speed)
+                    decision = check(x, y, effective_timeout, summary=summary, speed=speed)
                 with self._stop_lock:
                     if cancel.is_set() or self._stopped.is_set():
                         return {"ok": False, "decision": "stopped"}
                     self.authority.transition("executing", expected_generation=generation)
-                    if decision == "approved":
+                    if decision == "approved" and not _deadline_expired(deadline):
                         self.monitor.start_execution()
                 if decision != "approved":
                     return {"ok": False, "decision": decision}
+                if _deadline_expired(deadline):
+                    return {"ok": False, "decision": "timeout"}
                 if trust_seconds and not high_risk:
                     # Lock order (_stop_lock -> _trust_lock) matches stop_actions() so
                     # a concurrent emergency stop can never be overwritten by a stale
@@ -447,6 +482,8 @@ class CompanionServer(ThreadingHTTPServer):
                     with self._stop_lock:
                         if cancel.is_set() or self._stopped.is_set():
                             return {"ok": False, "decision": "stopped"}
+                        if _deadline_expired(deadline):
+                            return {"ok": False, "decision": "timeout"}
                         with self._trust_lock:
                             self._trust[session] = time.monotonic() + trust_seconds
             elif x_arg is not None and y_arg is not None:
@@ -458,6 +495,8 @@ class CompanionServer(ThreadingHTTPServer):
             integer(y_arg, "y")
             self.overlay.move(x_arg, y_arg, speed=speed)
 
+        if _deadline_expired(deadline):
+            return {"ok": False, "decision": "timeout"}
         return None
 
     def element_action(self, method, arguments=None, guardian="confirm", timeout=30,
@@ -471,7 +510,7 @@ class CompanionServer(ThreadingHTTPServer):
 
     def _element_action(self, method, arguments=None, guardian="confirm", timeout=30,
                         trust_seconds=0, session="", speed=None, *, cancel,
-                        expected_observation=None):
+                        expected_observation=None, deadline=None):
         if method not in ("focus", "invoke", "set_value"):
             raise ValueError("unknown element action method")
         if not isinstance(arguments, dict) or arguments.keys() - {"element_id", "selector", "value"}:
@@ -525,7 +564,8 @@ class CompanionServer(ThreadingHTTPServer):
         refusal = self._authorize_action(
             guardian, timeout, trust_seconds, session, speed, cancel,
             guardian == "confirm" and _is_high_risk_element(method, element.name), method == "focus", *center,
-            lambda x, y: f"{method.replace('_', ' ').capitalize()} {element.name or element.role} ({x}, {y})")
+            lambda x, y: f"{method.replace('_', ' ').capitalize()} {element.name or element.role} ({x}, {y})",
+            deadline=deadline)
         if refusal is not None:
             return refusal
 
@@ -533,6 +573,8 @@ class CompanionServer(ThreadingHTTPServer):
         with self._observe_lock:
             if cancel.is_set() or self._stopped.is_set():
                 return _element_error("stopped")
+            if _deadline_expired(deadline):
+                return {"ok": False, "decision": "timeout"}
             if self._latest_observation() is not observation:
                 return _element_error("stale_target")
             options = {"expected_element": element, "cancel": cancel, "simulate": self._simulate_uia}
@@ -551,8 +593,10 @@ class CompanionServer(ThreadingHTTPServer):
                     wx <= cx < wx + ww and wy <= cy < wy + wh):
                 return _element_error("stale_target")
             self.overlay.move(cx, cy, speed=speed)
-            if not self._wait_for_cursor_glide(cx, cy, speed, cancel):
+            if not self._wait_for_cursor_glide(cx, cy, speed, cancel, deadline=deadline):
                 return _element_error("stopped")
+            if _deadline_expired(deadline):
+                return {"ok": False, "decision": "timeout"}
             if not self.uia.window_is_current(window, point=(cx, cy)):
                 return _element_error("stale_target")
             try:
@@ -675,12 +719,16 @@ class CompanionServer(ThreadingHTTPServer):
         steps = []
         bound_window = None
         if not self.dry_run:
-            fg = get_foreground_window()
-            if fg is not None and fg.pid != os.getpid():
-                bound_window = fg
+            obs = self._latest_observation()
+            if obs is not None and obs.window is not None and obs.window.pid != os.getpid():
+                bound_window = obs.window
+            else:
+                fg = get_foreground_window()
+                if fg is not None and fg.pid != os.getpid():
+                    bound_window = fg
 
         def timed_out():
-            return deadline is not None and time.monotonic() >= deadline
+            return _deadline_expired(deadline)
 
         try:
             if not self._matches_observation(expected_observation):
@@ -706,13 +754,14 @@ class CompanionServer(ThreadingHTTPServer):
                         result = self._element_action(guardian=guardian, timeout=timeout,
                                                       trust_seconds=trust_seconds, session=session,
                                                       cancel=cancel, expected_observation=expected_observation,
-                                                      **arguments)
+                                                      deadline=deadline, **arguments)
                         steps.append({"index": completed, **result})
                     else:
                         arguments.setdefault("speed", cursor_speed)
                         result = self._action(guardian=guardian, timeout=timeout,
                                               trust_seconds=trust_seconds, session=session,
-                                              cancel=cancel, bound_window=bound_window, **arguments)
+                                              cancel=cancel, bound_window=bound_window,
+                                              deadline=deadline, **arguments)
                     if not result["ok"]:
                         return {**result, "completed": completed, "total": total,
                                 **({"steps": steps} if steps else {})}

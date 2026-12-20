@@ -4,7 +4,7 @@
   <a href="./README.md">简体中文</a> · <b>English</b>
 </p>
 
-**Skydive-inspired screen observation, transparent desktop canvas annotation, virtual cursor preview, glowing target-window framing, and Guardian-protected computer use for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai).**
+**An interactive AI desktop collaboration layer for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai): live screen observation, transparent click-through canvas annotations, virtual cursor preview, glowing target-window framing, and interruptible computer use.**
 
 ![DSH-Glide Live Cross-Window Demo](./docs/assets/demo.gif)
 
@@ -14,6 +14,31 @@
 ![DSH-Glide Per-Pixel Alpha Visual Engine](./docs/assets/visual-preview.png)
 
 </details>
+
+---
+
+## 30-Second Quick Start
+
+1. Open **DSH Desktop → Settings → Plugins → Install**, and enter:
+   ```text
+   github:1581691211/dsh-glide
+   ```
+   *(Web profile CLI: `dsh plugin --profile web add github:1581691211/dsh-glide`; requires Windows 10/11 + Python 3.10+ + `pip install Pillow`)*
+2. Click the **Glide** pill on the left side of the DSH composer to enable it for the current session.
+3. Try any of these 3 prompts right away:
+   - **Guide Mode (annotate only, zero input)**: `"Observe the active window, highlight the Save/Export button on the transparent canvas with a callout, and don't click it."`
+   - **Collaborate Mode (approve key actions)**: Switch to **Two-Phase Confirm** in the menu, then ask `"Switch to Notepad and paste a clean summary of today's notes after I confirm."`
+   - **Auto Mode (continuous run, Double-Esc instant stop)**: `"Switch to Notepad, highlight the editor area in cyan, and paste this checklist into it."`
+
+---
+
+## Three Desktop Collaboration Modes
+
+| Mode | User Experience | Underlying Mechanism |
+|---|---|---|
+| **Guide Mode** | AI highlights targets and explains steps on the transparent canvas — **never touches mouse or keyboard** | `glide_annotate` (read-only click-through overlay) |
+| **Collaborate Mode** | AI previews the next move with the virtual cursor and opens a **Guardian** card so you approve key actions | `guardian: "confirm"` + 300s trust window + high-risk gate |
+| **Auto Mode** | AI runs multi-step cross-window tasks smoothly, frames the active target window in yellow, restores your cursor, and **stops instantly on Double-Esc** | `guardian: "auto"` + mouse-free UIA first + `sessionController.cancel` |
 
 ---
 
@@ -95,7 +120,7 @@ clear
 - **Smooth Auto (`guardian: "auto"`)**:
   - Batches execute confirmation-free with a visible virtual-cursor glide (120ms `fast` default), cyan click ripple, and topmost `TaskPill` indicator (auto-localized to match DSH / Windows UI language; override with `GLIDE_LANG=en|zh`).
   - **Non-intrusive control & global Double-Esc stop**: Native controls use mouse-free Windows UIA; coordinate clicks settle briefly (~25ms) and restore your hardware pointer when you haven't moved it yourself, leaving the Glide virtual cursor visible. Double-tapping `Esc` (via `WH_KEYBOARD_LL`) or clicking TaskPill **Stop** immediately revokes companion authority, blocks all subsequent companion endpoints, **cancels the active DSH agent turn via `sessionController.cancel`**, hides the virtual cursor and target border, and releases all held keys (optional `--takeover` flag enables pause-on-mouse-move if desired).
-  - **Window-bound batches & deadline enforcement**: Every `/batch` binds to its active target `WindowIdentity` (`HWND + PID + process creation time`, updated explicitly on `activate`) and aborts with `stale_target` if foreground focus drifts before keyboard/click injection. Batches also carry a server-side `deadline_ms` budget so timed-out client calls cannot leave orphaned input running.
+  - **Window-bound batches, coordinate bounds checks & deadline revocation**: Every `/batch` binds to the latest observed target `WindowIdentity` (`HWND + PID + process creation time`, updated only on explicit `activate`), aborting with `stale_target` if foreground focus drifts between observation and execution **or** if click coordinates fall outside the bound window rectangle (`reason: "target_outside_window"`). The server-side `deadline_ms` budget also clamps Guardian review and re-checks before trusting or injecting input, preventing late post-deadline execution.
 - **Two-Phase Confirm (`guardian: "confirm"`)**:
   - The virtual cursor glides to the target and opens a local-hardware-verified `Confirm / Cancel` card (`GetCurrentInputMessageSource` rejects synthetic/scripted approvals).
   - **Session trust window (`guardianTrustSeconds`, default `300s`)**: One approval covers subsequent low-risk steps in the same session, while destructive/high-risk hotkeys or UIA target names prompt independently.
@@ -178,8 +203,9 @@ Click the **microphone** button next to the **Glide** pill in the DSH composer t
 - [x] **Phase 1**: Transparent Win32 click-through overlay, virtual cursor, TaskPill, Guardian two-phase confirmation + session trust window, `InputGuard` `SendInput`, DSH Cordis plugin & composer pill
 - [x] **Phase 2**: Skydive-grade per-pixel alpha Win32 visual engine (minimal collaborative cursor, bilingual frosted glass TaskPill & Guardian cards) + pluggable Win32 voice capture & STT composer injection
 - [x] **Phase 3 (v0.3.0–v0.3.1 Speed & Authority)**: Reusable Win32 GDI fast capture + `DisplayFrameFence`, single-HTTP `/batch` pipeline, single-writer `ActionScheduler` + `generation`/`command_id` idempotency, global double-Esc stop, physical takeover pause & local-only Guardian input verification
-- [x] **Phase 4A (v0.4.0–v0.4.5 Semantic Grounding & Polish)**: `WindowIdentity`, 64 MiB `FrameStore`, zero-dependency `ctypes` COM MTA `UIAWorker`, semantic DSL (`invoke`/`focus`/`set_value`), glowing target-window border, deadline budget, target-window binding & bilingual auto-localization
-- [ ] **Phase 4B (v0.5.0+)**: Conditional batch (`wait_for` / `assert`), WGC window privacy mode + local OCR, and optional in-DSH Gemini Live full-duplex voice mode
+- [x] **Phase 4A (v0.4.0–v0.4.6 Semantic Grounding, Safety & Bilingual Polish)**: `WindowIdentity`, 64 MiB `FrameStore`, zero-dependency `ctypes` COM MTA `UIAWorker`, semantic DSL, glowing target-window border, observe-to-batch window binding & coordinate bounds guard, Guardian deadline revocation & bilingual auto-localization
+- [ ] **Phase 4B (v0.5.0)**: Conditional batch (`wait_for` / `assert`), WGC window-scoped privacy shield & local OCR
+- [ ] **Phase 5 (v0.6.0)**: Reusable desktop workflows (save and replay verified multi-step collaboration flows)
 
 ## License
 

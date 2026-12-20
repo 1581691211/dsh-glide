@@ -182,9 +182,14 @@ class OverlayLocalizationTests(unittest.TestCase):
 
     def test_overlay_set_pill_records_locale_without_mutating_canonical_text(self):
         overlay = Overlay(headless=True)
-        overlay.set_pill("Working", True, False, locale="zh-CN")
-        self.assertEqual(overlay.pill, {"text": "Working", "visible": True})
-        self.assertEqual(overlay.locale, "zh")
+        with mock.patch.dict(os.environ, {"GLIDE_LANG": "", "GLIDE_LOCALE": ""}, clear=False):
+            overlay.set_pill("Working", True, False, locale="zh-CN")
+            self.assertEqual(overlay.pill, {"text": "Working", "visible": True})
+            self.assertEqual(overlay.locale, "zh")
+        # Explicit GLIDE_LANG env var overrides automatic DSH client locale sync.
+        with mock.patch.dict(os.environ, {"GLIDE_LANG": "en"}, clear=False):
+            overlay.set_pill("Working", True, False, locale="zh-CN")
+            self.assertEqual(overlay.locale, "en")
         with self.assertRaises(ValueError):
             overlay.set_pill("Working", locale=123)
 
