@@ -4,7 +4,7 @@
   <a href="./README.md">简体中文</a> · <b>English</b>
 </p>
 
-**An interactive AI desktop collaboration layer for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai): live screen observation, transparent click-through canvas annotations, virtual cursor preview, glowing target-window framing, and interruptible computer use.**
+**Skydive-inspired AI desktop collaboration layer for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai): bringing Skydive-style live screen observation, transparent click-through canvas annotations, smooth virtual cursor preview, pixel-tight target-window framing, and interruptible computer use natively to DSH.**
 
 ![DSH-Glide Live Cross-Window Demo](./docs/assets/demo.gif)
 
@@ -42,9 +42,11 @@
 
 ---
 
-## Why DSH-Glide?
+## Why DSH-Glide? (Skydive-Inspired, Built Natively for DSH)
 
-Traditional computer-use plugins work as a black box: take a screenshot, silently hijack your mouse, and click blindly. **DSH-Glide** brings the interactive desktop-companion paradigm to DeepSeek Harness while staying 100% open-source, clean-room, and zero-bloat:
+> **Inspired by Skydive**: If you love **Skydive**'s interactive desktop-companion experience — transparent click-through canvas callouts, visible virtual-cursor previews, and instant human takeover — **DSH-Glide** brings that paradigm natively to **DeepSeek Harness (DSH)** as a 100% independent, clean-room MIT open-source plugin, enhanced with Windows UIA semantic grounding, single-turn mixed `/batch` speed, DWM pixel-tight target framing, and Guardian safety controls.
+
+Traditional computer-use plugins work as a black box: take a screenshot, silently hijack your mouse, and click blindly. **DSH-Glide** brings the Skydive-style desktop-companion paradigm to DeepSeek Harness while staying lightweight and zero-bloat:
 
 | Capability | Classic MCP Screenshot/Click | **DSH-Glide** |
 |---|---|---|

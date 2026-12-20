@@ -70,6 +70,27 @@ def is_glide_overlay(hwnd):
     return name.value.startswith("DSHGlideLayered_")
 
 
+def _visible_window_rect(hwnd, get_rect, is_iconic=None):
+    """Return the visible window bounds, excluding Win10/11 DWM invisible resize borders."""
+    iconic = bool(is_iconic(hwnd)) if is_iconic is not None else False
+    if not iconic:
+        rect = wintypes.RECT()
+        try:
+            dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+            dwm_get = _bind(dwmapi, "DwmGetWindowAttribute", ctypes.c_long,
+                            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+            # DWMWA_EXTENDED_FRAME_BOUNDS (9) strips the ~7-8px invisible DWM shadow/resize margin.
+            if dwm_get(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) == 0:
+                if rect.right > rect.left and rect.bottom > rect.top:
+                    return rect
+        except OSError:
+            pass
+    rect = wintypes.RECT()
+    if not get_rect(hwnd, ctypes.byref(rect)):
+        return None
+    return rect
+
+
 def get_window_identity(hwnd):
     """Return None if a window has vanished or its process cannot be identified."""
     if sys.platform != "win32" or not hwnd or is_glide_overlay(hwnd):
@@ -80,6 +101,7 @@ def get_window_identity(hwnd):
                     wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     get_rect = _bind(user, "GetWindowRect", wintypes.BOOL, wintypes.HWND,
                      ctypes.POINTER(wintypes.RECT))
+    is_iconic = _bind(user, "IsIconic", wintypes.BOOL, wintypes.HWND)
     get_title = _bind(user, "GetWindowTextW", ctypes.c_int, wintypes.HWND,
                       wintypes.LPWSTR, ctypes.c_int)
     title_length = _bind(user, "GetWindowTextLengthW", ctypes.c_int, wintypes.HWND)
@@ -106,8 +128,8 @@ def get_window_identity(hwnd):
             return None
         created = (stamps[0].dwHighDateTime << 32) | stamps[0].dwLowDateTime
         with _physical_coordinates():
-            rect = wintypes.RECT()
-            if not get_rect(hwnd, ctypes.byref(rect)):
+            rect = _visible_window_rect(hwnd, get_rect, is_iconic)
+            if rect is None:
                 return None
             title = ctypes.create_unicode_buffer(title_length(hwnd) + 1)
             get_title(hwnd, title, len(title))

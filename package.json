@@ -1,7 +1,7 @@
 {
   "name": "dsh-glide",
-  "version": "0.4.6",
-  "description": "Windows desktop observation, UIA grounding, transparent canvas annotations, smooth virtual cursor, cross-window batch control, and voice input plugin for DeepSeek Harness (DSH).",
+  "version": "0.4.7",
+  "description": "Skydive-inspired AI desktop collaboration plugin for DeepSeek Harness (DSH): Windows screen observation, UIA grounding, transparent canvas annotations, smooth virtual cursor, target-window framing, and safe batch control.",
   "license": "MIT",
   "author": "1581691211",
   "repository": {
@@ -37,6 +37,7 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "skydive",
     "computer-use",
     "windows",
     "overlay",

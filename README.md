@@ -4,7 +4,7 @@
   <b>简体中文</b> · <a href="./README.en.md">English</a>
 </p>
 
-**为 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai) 打造的 AI 桌面协作层：实时看屏、透明画布标注、虚拟光标预演、目标窗口黄色发光边框与随时可接管的安全代操。**
+**受 Skydive 启发的 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai) AI 桌面协作层：把 Skydive 风格的实时看屏、透明画布标注、平滑虚拟光标、目标窗口黄色贴边高亮与随时可接管的安全代操，原生带入 DeepSeek Harness。**
 
 ![DSH-Glide 跨窗口透明标注与虚拟光标实机演示](./docs/assets/demo.gif)
 
@@ -42,9 +42,11 @@
 
 ---
 
-## 为什么做 DSH-Glide？
+## 为什么做 DSH-Glide？（受 Skydive 启发，专为 DSH 原生打造）
 
-传统的 Computer Use 插件大多是“黑盒截图 → 悄悄抢鼠标 → 盲目点击”。**DSH-Glide** 将现代实时桌面伴随交互带入 DeepSeek Harness，同时保持 100% 开源洁净室实现、零重型依赖和极速启动：
+> **与 Skydive 的关系**：如果你喜欢 **Skydive** 那种“看得见的透明画布标注 + 平滑虚拟光标预演 + 随时接管”的现代桌面伴随体验，**DSH-Glide** 就是面向 **DeepSeek Harness (DSH)** 的 100% 开源洁净室 MIT 原生实现——零重型 Electron 壳，并进一步融合了 Windows UIA 语义定位、单回合混合 `/batch` 加速、DWM 像素贴边黄色目标框与 Guardian 安全护栏。
+
+传统的 Computer Use 插件大多是“黑盒截图 → 悄悄抢鼠标 → 盲目点击”。**DSH-Glide** 将 Skydive 式的实时桌面伴随交互带入 DeepSeek Harness，同时保持零重型依赖和极速启动：
 
 | 能力 | 传统 MCP 截图/点击 | **DSH-Glide** |
 |---|---|---|

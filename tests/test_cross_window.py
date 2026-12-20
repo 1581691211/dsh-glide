@@ -368,6 +368,30 @@ class CrossWindowTests(unittest.TestCase):
         finally:
             server.server_close()
 
+    def test_v047_visible_window_rect_prefers_dwm_frame_and_falls_back_on_iconic(self):
+        from ctypes import wintypes
+        from companion.observation import _visible_window_rect
+
+        def fake_get_rect(hwnd, rect_ptr):
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = 93, 100, 507, 407
+            return True
+
+        def fake_dwm_get(hwnd, attr, rect_ptr, size):
+            self.assertEqual(attr, 9)
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = 100, 100, 500, 400
+            return 0
+
+        fake_dwmapi = Mock()
+        with patch("companion.observation.ctypes.WinDLL", return_value=fake_dwmapi), \
+                patch("companion.observation._bind", return_value=fake_dwm_get):
+            visible = _visible_window_rect(123, fake_get_rect, is_iconic=lambda _: False)
+            self.assertEqual((visible.left, visible.top, visible.right, visible.bottom), (100, 100, 500, 400))
+
+            iconic = _visible_window_rect(123, fake_get_rect, is_iconic=lambda _: True)
+            self.assertEqual((iconic.left, iconic.top, iconic.right, iconic.bottom), (93, 100, 507, 407))
+
 
 if __name__ == "__main__":
     unittest.main()
