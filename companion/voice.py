@@ -24,6 +24,8 @@ BUFFER_SIZE = SAMPLE_RATE * SAMPLE_WIDTH // 10  # 100 ms of PCM
 WHDR_DONE = 0x00000001
 STREAM_MIN_PCM_BYTES = SAMPLE_RATE * SAMPLE_WIDTH * 6 // 10  # 600 ms
 STREAM_POLL_INTERVAL_S = 0.85
+VAD_CHECK_INTERVAL_S = 0.20
+SILENCE_COMMIT_S = 1.15
 SPEECH_RMS_THRESHOLD = 0.012
 
 
@@ -128,6 +130,13 @@ class WaveInRecorder:
         """Return a thread-safe copy of PCM bytes captured so far for live streaming."""
         with self._chunks_lock:
             return b"".join(self._chunks)
+
+    def consume_pcm(self):
+        """Atomically take and clear accumulated PCM bytes while keeping capture live."""
+        with self._chunks_lock:
+            data = b"".join(self._chunks)
+            self._chunks.clear()
+            return data
 
     @property
     def level(self):
@@ -263,11 +272,12 @@ class _DashScopeRealtimeSession:
 
     WS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
 
-    def __init__(self, api_key, language=None, model=None, on_partial=None):
+    def __init__(self, api_key, language=None, model=None, on_partial=None, on_utterance=None):
         self.api_key = api_key
         self.language = language
         self.model = model or os.environ.get("GLIDE_DASHSCOPE_MODEL", "paraformer-realtime-v2")
         self.on_partial = on_partial
+        self.on_utterance = on_utterance
         self._pcm_queue = queue.Queue(maxsize=256)
         self._stop_event = threading.Event()
         self._done_event = threading.Event()
@@ -333,9 +343,19 @@ class _DashScopeRealtimeSession:
                                 text = str(sentence.get("text") or "").strip()
                                 if sentence.get("sentence_end"):
                                     if text:
-                                        self._committed.append(text)
-                                    self._current = ""
-                                    self._emit_partial(final=False)
+                                        if self.on_utterance is not None:
+                                            self._current = ""
+                                            self._committed.clear()
+                                            try:
+                                                self.on_utterance(text, "")
+                                            except Exception:
+                                                pass
+                                        else:
+                                            self._committed.append(text)
+                                            self._current = ""
+                                            self._emit_partial(final=False)
+                                    else:
+                                        self._current = ""
                                 elif text:
                                     self._current = text
                                     self._emit_partial(final=False)
@@ -391,11 +411,12 @@ class _GeminiLiveSubtitleSession:
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={key}"
     )
 
-    def __init__(self, api_key, language=None, model=None, on_partial=None):
+    def __init__(self, api_key, language=None, model=None, on_partial=None, on_utterance=None):
         self.api_key = api_key
         self.language = language
         self.model = model or os.environ.get("GLIDE_GEMINI_LIVE_MODEL", "models/gemini-2.0-flash-exp")
         self.on_partial = on_partial
+        self.on_utterance = on_utterance
         self._pcm_queue = queue.Queue(maxsize=256)
         self._stop_event = threading.Event()
         self._turn_done = threading.Event()
@@ -455,8 +476,17 @@ class _GeminiLiveSubtitleSession:
                                     if self.on_partial is not None:
                                         self.on_partial("".join(self._assistant_parts).strip(), "assistant", False)
                             if sc.get("turnComplete"):
-                                if self._assistant_parts and self.on_partial is not None:
-                                    self.on_partial("".join(self._assistant_parts).strip(), "assistant", True)
+                                u_text = "".join(self._user_parts).strip()
+                                a_text = "".join(self._assistant_parts).strip()
+                                if a_text and self.on_partial is not None:
+                                    self.on_partial(a_text, "assistant", True)
+                                if self.on_utterance is not None and (u_text or a_text):
+                                    self._user_parts.clear()
+                                    self._assistant_parts.clear()
+                                    try:
+                                        self.on_utterance(u_text, a_text)
+                                    except Exception:
+                                        pass
                                 self._turn_done.set()
                                 if self._stop_event.is_set():
                                     break
@@ -526,6 +556,9 @@ class VoiceEngine:
         self._partial_text = ""
         self._assistant_text = ""
         self._last_error = None
+        self._continuous = False
+        self._utterances = deque(maxlen=32)
+        self._utterance_seq = 0
         self._on_partial = None
         self._stream_halt = threading.Event()
         self._stream_thread = None
@@ -623,22 +656,80 @@ class VoiceEngine:
             except Exception:
                 pass
 
+    def _commit_utterance(self, text, assistant_text=""):
+        cleaned = str(text or "").strip()
+        cleaned_ai = str(assistant_text or "").strip()
+        if not cleaned and not cleaned_ai:
+            return
+        with self._lock:
+            self._utterance_seq += 1
+            item = {"seq": self._utterance_seq, "text": cleaned}
+            if cleaned_ai:
+                item["assistant_text"] = cleaned_ai
+            self._utterances.append(item)
+            self._partial_text = ""
+            if cleaned_ai:
+                self._assistant_text = cleaned_ai
+            callback = self._on_partial
+        if callback is not None:
+            try:
+                if cleaned_ai:
+                    callback(cleaned_ai, "assistant", True)
+                elif cleaned:
+                    callback(cleaned, "user", True)
+            except Exception:
+                pass
+
     def _local_stream_loop(self, language):
         last_len = 0
-        while not self._stream_halt.wait(STREAM_POLL_INTERVAL_S):
+        last_partial_at = 0.0
+        speech_started = False
+        silence_since = None
+        tick = min(VAD_CHECK_INTERVAL_S, STREAM_POLL_INTERVAL_S)
+        while not self._stream_halt.wait(tick):
             if self._cancelled or self._state != "recording":
                 return
             snapshot_fn = getattr(self._recorder, "snapshot_pcm", None)
             if not callable(snapshot_fn):
                 return
             pcm = snapshot_fn()
+            now = time.monotonic()
+            new_bytes = pcm[last_len:] if len(pcm) > last_len else b""
+            tail_rms = pcm_rms(new_bytes) if new_bytes else self.level
+            if tail_rms >= SPEECH_RMS_THRESHOLD:
+                speech_started = True
+                silence_since = None
+            elif speech_started and silence_since is None:
+                silence_since = now
+
+            # Continuous hands-free VAD endpointing: auto-commit utterance on silence pause.
+            if (self._continuous and speech_started and silence_since is not None
+                    and (now - silence_since) >= SILENCE_COMMIT_S
+                    and len(pcm) >= STREAM_MIN_PCM_BYTES):
+                consume_fn = getattr(self._recorder, "consume_pcm", None)
+                segment = consume_fn() if callable(consume_fn) else pcm
+                last_len = 0
+                last_partial_at = now
+                speech_started = False
+                silence_since = None
+                try:
+                    final_text = self._transcribe_local(pcm_to_wav(segment), language)
+                except Exception as exc:
+                    with self._lock:
+                        self._last_error = str(exc)
+                    return
+                if final_text and not self._cancelled and self._state == "recording":
+                    self._commit_utterance(final_text)
+                continue
+
             if len(pcm) < STREAM_MIN_PCM_BYTES or len(pcm) <= last_len:
                 continue
-            # Skip silent stretches to save CPU.
-            tail = pcm[last_len:]
-            if pcm_rms(tail) < SPEECH_RMS_THRESHOLD and last_len > 0:
+            if (now - last_partial_at) < STREAM_POLL_INTERVAL_S:
+                continue
+            if tail_rms < SPEECH_RMS_THRESHOLD and last_len > 0:
                 continue
             last_len = len(pcm)
+            last_partial_at = now
             try:
                 partial = self._transcribe_local(pcm_to_wav(pcm), language)
             except Exception as exc:
@@ -648,25 +739,30 @@ class VoiceEngine:
             if partial and not self._cancelled and self._state == "recording":
                 self._emit_partial(partial, "user", False)
 
-    def start(self, language=None, *, on_started=None, on_partial=None):
+    def start(self, language=None, *, on_started=None, on_partial=None, continuous=False):
         with self._lock:
             if self._state != "idle":
                 raise VoiceBusy("voice recording or transcription is already in progress")
             if language is not None and (not isinstance(language, str) or not language.strip()):
                 raise ValueError("language must be a nonempty string")
+            if type(continuous) is not bool:
+                raise ValueError("continuous must be a boolean")
             self._partial_text = ""
             self._assistant_text = ""
             self._last_error = None
+            self._continuous = continuous
+            self._utterances.clear()
             self._on_partial = on_partial
             self._stream_halt.clear()
             self._ws_session = None
 
+            utterance_cb = self._commit_utterance if continuous else None
             if self.engine == "dashscope-realtime":
                 if not self._dashscope_key:
                     raise RuntimeError("DashScope API Key 未配置（请在 Glide 菜单 -> 语音设置中填写）")
                 ws_session = _DashScopeRealtimeSession(
                     self._dashscope_key, language=language, model=self._cfg_model or None,
-                    on_partial=self._emit_partial,
+                    on_partial=self._emit_partial, on_utterance=utterance_cb,
                 )
                 ws_session.start()
                 self._ws_session = ws_session
@@ -677,7 +773,7 @@ class VoiceEngine:
                     raise RuntimeError("Gemini Live API Key 未配置（请在 Glide 菜单 -> 语音设置中填写）")
                 ws_session = _GeminiLiveSubtitleSession(
                     self._gemini_live_key, language=language, model=self._cfg_model or None,
-                    on_partial=self._emit_partial,
+                    on_partial=self._emit_partial, on_utterance=utterance_cb,
                 )
                 ws_session.start()
                 self._ws_session = ws_session
@@ -792,17 +888,24 @@ class VoiceEngine:
         if ws_session is not None:
             ws_session.cancel()
 
-    def status(self):
+    def status(self, ack_seq=None):
+        if ack_seq is not None and type(ack_seq) is not int:
+            raise ValueError("ack_seq must be an integer")
         with self._lock:
+            if ack_seq is not None:
+                while self._utterances and self._utterances[0]["seq"] <= ack_seq:
+                    self._utterances.popleft()
             recording = self._state == "recording"
             duration = round((time.monotonic() - self._started) * 1000) if recording else self._duration_ms
             return {
                 "recording": recording,
+                "continuous": self._continuous if recording else False,
                 "level": self.level if recording else 0.0,
                 "engine": self.engine,
                 "streaming": self.engine in ("faster-whisper", "dashscope-realtime", "gemini-live"),
                 "partial_text": self._partial_text if recording else "",
                 "assistant_text": self._assistant_text if recording else "",
+                "utterances": list(self._utterances) if recording else [],
                 "error": self._last_error,
                 "duration_ms": duration,
             }

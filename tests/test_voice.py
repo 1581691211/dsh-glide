@@ -403,6 +403,56 @@ class VoiceHTTPTests(unittest.TestCase):
         self.assertIn("聆听", self.server.overlay.caption["text"])
         self.assertEqual(self.post("/voice/stop")[0], 200)
 
+    def test_continuous_vad_auto_commits_utterance_on_silence_pause(self):
+        loud_pcm = PCM * 3000
+        silent_pcm = b"\x00\x00" * 4000
+
+        class VadRecorder(FakeRecorder):
+            def __init__(self):
+                super().__init__()
+                self.buf = bytearray(loud_pcm)
+                self.consumed = 0
+
+            def snapshot_pcm(self):
+                return bytes(self.buf) if self.recording else b""
+
+            def consume_pcm(self):
+                data = bytes(self.buf)
+                self.buf.clear()
+                self.consumed += 1
+                return data
+
+        rec = VadRecorder()
+        model = Mock()
+        model.transcribe.return_value = ([SimpleNamespace(text="打开反重力")], None)
+        with patch.dict(os.environ, {"GLIDE_STT_URL": "", "DASHSCOPE_API_KEY": "", "GLIDE_GEMINI_LIVE_KEY": ""}, clear=False), \
+                patch("companion.voice.VAD_CHECK_INTERVAL_S", 0.02), \
+                patch("companion.voice.STREAM_POLL_INTERVAL_S", 0.02), \
+                patch("companion.voice.SILENCE_COMMIT_S", 0.05), \
+                patch.dict("sys.modules", {"faster_whisper": SimpleNamespace(WhisperModel=Mock(return_value=model))}):
+            engine = VoiceEngine(recorder=rec)
+            engine.start("zh", continuous=True)
+            # Let speech get detected first, then append silence to trigger VAD commit.
+            threading.Event().wait(0.06)
+            rec.level = 0.0
+            rec.buf.extend(silent_pcm)
+            deadline = threading.Event()
+            for _ in range(40):
+                st = engine.status()
+                if st["utterances"]:
+                    break
+                deadline.wait(0.025)
+            st = engine.status()
+            self.assertTrue(st["recording"])
+            self.assertTrue(st["continuous"])
+            self.assertEqual(st["utterances"], [{"seq": 1, "text": "打开反重力"}])
+            self.assertGreaterEqual(rec.consumed, 1)
+            # Acknowledging seq=1 clears dispatched utterances while keeping mic live.
+            st_after = engine.status(ack_seq=1)
+            self.assertEqual(st_after["utterances"], [])
+            self.assertTrue(st_after["recording"])
+            engine.cancel()
+
 
 class ListeningVisualTests(unittest.TestCase):
     def test_audio_level_changes_listening_bars_without_moving_stop(self):

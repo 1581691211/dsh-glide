@@ -868,7 +868,7 @@ class CompanionServer(ThreadingHTTPServer):
             self.overlay.hide_cursor()
             self.overlay.set_pill(pill, True, True)
 
-    def voice_start(self, language=None):
+    def voice_start(self, language=None, continuous=False):
         with self._stop_lock:
             if self._stopped.is_set():
                 raise VoiceBusy("companion is stopped")
@@ -880,7 +880,10 @@ class CompanionServer(ThreadingHTTPServer):
             def on_started():
                 self.overlay.set_pill("Listening...", True, False)
                 is_zh = (language or "").lower().startswith("zh") or (self.overlay.locale == "zh")
-                prompt_text = "正在聆听，请说话…" if is_zh else "Listening, speak now..."
+                if continuous:
+                    prompt_text = "正在聆听，说完停顿 1 秒即自动执行…" if is_zh else "Listening — speak & pause to run..."
+                else:
+                    prompt_text = "正在聆听，请说话…" if is_zh else "Listening, speak now..."
                 self.overlay.set_caption(
                     text=prompt_text, speaker="user", visible=True, partial=True, auto_hide_ms=0,
                 )
@@ -888,8 +891,9 @@ class CompanionServer(ThreadingHTTPServer):
                 language=language,
                 on_started=on_started,
                 on_partial=on_partial,
+                continuous=bool(continuous),
             )
-        return {"ok": True, "recording": True}
+        return {"ok": True, "recording": True, **({"continuous": True} if continuous else {})}
 
     def voice_stop(self):
         result = self.voice.stop(

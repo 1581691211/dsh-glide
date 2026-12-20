@@ -292,7 +292,9 @@ test('voice routes start/status/stop against live dry-run companion and optional
   t.after(() => host.dispose())
   const prompted = []
   host.ctx.sessionController = {
-    async prompt(req) {
+    async prompt(req, signal) {
+      // Mirrors real DSH SessionController.prompt(request, signal).
+      signal.throwIfAborted()
       prompted.push(req)
       return { accepted: true }
     },
@@ -339,7 +341,9 @@ test('glide_control observeAfter attaches DisplayFrameFence screenshot in one tu
     },
   }
   host.ctx.sessionController = {
-    async prompt(req) {
+    async prompt(req, signal) {
+      // Mirrors real DSH SessionController.prompt(request, signal).
+      signal.throwIfAborted()
       prompted.push(req)
       return { accepted: true }
     },
