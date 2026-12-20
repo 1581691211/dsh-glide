@@ -540,3 +540,16 @@ test('emergency stop cancels active DSH agent turn via sessionController.cancel 
   assert.equal(blockedAnnotate.ok, false)
   assert.match(blockedAnnotate.error, /Double-Esc|Halt immediately/i)
 })
+
+test('client locale from web routes forwards cleanly to companion /pill', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { enabled: false, prefsPath: null, companion })
+
+  const toggled = await host.route('toggle', { id: 'loc-s', body: { enabled: true, locale: 'zh-CN' } })
+  assert.equal(toggled.enabled, true)
+  const annotated = await host.call('annotate', { commands: 'box 10,20,80,40; clear' }, 'loc-s')
+  assert.equal(annotated.ok, true)
+  const session = await host.call('session', { action: 'state' }, 'loc-s')
+  assert(session.recentAudit.some(entry => entry.path === '/pill' && entry.ok))
+})

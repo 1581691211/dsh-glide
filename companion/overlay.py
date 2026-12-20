@@ -10,7 +10,7 @@ from .capture import desktop_bounds, enable_dpi_awareness, integer, number
 from .layered import LayeredDesktop, LayeredWindow
 from .visuals import (ANNOTATION_MARGIN, render_box_annotation, render_cursor,
                       render_guardian, render_pill, render_text_annotation,
-                      render_window_border_edges)
+                      render_window_border_edges, resolve_locale)
 
 
 CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.12, "normal": 0.18, "slow": 0.30}
@@ -38,25 +38,28 @@ class TaskPill:
         self._hide = None
         self._frame = None
         self._text = "DSH Glide"
+        self._locale = None
         self._confirming = False
         self._audio_level = audio_level
 
     def _tone(self):
         text = self._text.casefold()
-        if "stopped" in text or "cancelled" in text or "timeout" in text:
+        if any(tok in text for tok in ("stopped", "cancelled", "timeout", "paused", "急停", "停止", "取消", "超时", "暂停")):
             return "stopped"
-        if "ready" in text or "approved" in text:
+        if any(tok in text for tok in ("ready", "approved", "就绪", "已允许")):
             return "ready"
-        if "listening" in text:
+        if any(tok in text for tok in ("listening", "聆听", "录音")):
             return "listening"
-        if self._confirming or "confirm" in text:
+        if self._confirming or "confirm" in text or "确认" in text:
             return "confirm"
         return "working"
 
-    def update(self, text, visible, auto_hide=True):
+    def update(self, text, visible, auto_hide=True, locale=None):
         self._cancel_hide()
         self._cancel_frame()
         self._text = text
+        if locale is not None:
+            self._locale = locale
         if not visible:
             self.window.hide()
             return
@@ -69,7 +72,10 @@ class TaskPill:
         phase = (time.monotonic() % 1.15) / 1.15
         tone = self._tone()
         level = self._audio_level() if tone == "listening" and self._audio_level is not None else None
-        image, hits = render_pill(self._text, tone, phase, self.window.hover() == "stop", audio_level=level)
+        image, hits = render_pill(
+            self._text, tone, phase, self.window.hover() == "stop",
+            audio_level=level, locale=self._locale,
+        )
         x = (self.root.winfo_screenwidth() - image.width) // 2
         self.window.present(image, x, 9, hits)
         self._frame = self.root.after(50, self._tick)
@@ -257,9 +263,10 @@ class GhostCursor:
 class GuardianPrompt:
     """Interactive confirmation card with a deadline-driven countdown."""
 
-    def __init__(self, root, desktop, x, y, summary, progress, on_decide):
+    def __init__(self, root, desktop, x, y, summary, progress, on_decide, locale=None):
         self.root = root
         self.summary = summary
+        self._locale = locale
         self._progress = progress
         self._on_decide = on_decide
         self._target = (x, y)
@@ -276,7 +283,9 @@ class GuardianPrompt:
 
     def _tick(self):
         self._frame = None
-        image, hits = render_guardian(self.summary, self._progress(), self.window.hover())
+        image, hits = render_guardian(
+            self.summary, self._progress(), self.window.hover(), locale=self._locale,
+        )
         left, top, width, height = self._bounds
         x, y = self._target
         px = max(left, min(x + 24, left + width - image.width))
@@ -378,6 +387,7 @@ class Overlay:
         # companion for a capture must not drop a bar on the user's screen.
         self.pill = {"text": "DSH Glide", "visible": False}
         self.pill_auto_hide = True
+        self.locale = None
         self.confirmation = None
         self._confirmation_started = 0.0
         self._confirmation_timeout = 30
@@ -571,13 +581,15 @@ class Overlay:
             window.destroy()
         self._annotation_windows.clear()
 
-    def set_pill(self, text=None, visible=None, auto_hide=None):
+    def set_pill(self, text=None, visible=None, auto_hide=None, locale=None):
         if text is not None and not isinstance(text, str):
             raise ValueError("pill text must be a string")
         if visible is not None and type(visible) is not bool:
             raise ValueError("visible must be a boolean")
         if auto_hide is not None and type(auto_hide) is not bool:
             raise ValueError("auto_hide must be a boolean")
+        if locale is not None and not isinstance(locale, str):
+            raise ValueError("locale must be a string")
         with self._lock:
             if text is not None:
                 self.pill["text"] = text
@@ -585,10 +597,12 @@ class Overlay:
                 self.pill["visible"] = visible
             if auto_hide is not None:
                 self.pill_auto_hide = auto_hide
-            self._post(self._update_pill, self.pill.copy(), self.pill_auto_hide)
+            if locale is not None:
+                self.locale = resolve_locale(locale)
+            self._post(self._update_pill, self.pill.copy(), self.pill_auto_hide, self.locale)
 
-    def _update_pill(self, state, auto_hide):
-        self._task_pill.update(auto_hide=auto_hide, **state)
+    def _update_pill(self, state, auto_hide, locale):
+        self._task_pill.update(auto_hide=auto_hide, locale=locale, **state)
 
     def show_confirmation(self, request_id, x, y, callback, summary="Allow action?"):
         with self._lock:
@@ -625,9 +639,11 @@ class Overlay:
         with self._lock:
             if self.confirmation is None or self.confirmation["id"] != request_id:
                 return
+            locale = self.locale
         self._prompt = GuardianPrompt(self.root, self._desktop, x, y, summary,
                                       lambda: self._confirmation_progress(request_id),
-                                      lambda approved: callback(request_id, approved))
+                                      lambda approved: callback(request_id, approved),
+                                      locale=locale)
 
     def hide_confirmation(self, request_id):
         with self._lock:

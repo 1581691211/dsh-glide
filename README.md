@@ -1,82 +1,85 @@
 # DSH-Glide
 
-**Skydive-inspired screen observation, transparent desktop canvas annotation, virtual cursor preview, and Guardian-protected computer use for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai).**
+<p align="center">
+  <b>简体中文</b> · <a href="./README.en.md">English</a>
+</p>
 
-[中文文档](./README.zh.md)
+**受 Skydive 启发的 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai) 桌面协同插件：实时看屏、全屏透明画布标注、虚拟光标预演、目标窗口黄色发光边框与可切换安全代操。**
 
-![DSH-Glide Live Cross-Window Demo](./docs/assets/demo.gif)
+![DSH-Glide 跨窗口透明标注与虚拟光标实机演示](./docs/assets/demo.gif)
 
 <details>
-<summary>Visual Engine Preview (Per-Pixel Alpha Cursor, TaskPill & Guardian Card)</summary>
+<summary>逐像素 Alpha 视觉引擎静态预览（虚拟光标、中英自适应悬浮胶囊与 Guardian 浮卡）</summary>
 
-![DSH-Glide Per-Pixel Alpha Visual Engine](./docs/assets/visual-preview.png)
+![DSH-Glide 逐像素 Alpha 视觉引擎预览](./docs/assets/visual-preview.png)
 
 </details>
 
 ---
 
-## Why DSH-Glide?
+## 为什么做 DSH-Glide？
 
-Traditional computer-use plugins work as a black box: take a screenshot, silently hijack your mouse, and click blindly. **DSH-Glide** brings the interactive desktop-companion paradigm to DeepSeek Harness while staying 100% open-source, clean-room, and zero-bloat:
+传统的 Computer Use 插件大多是“黑盒截图 → 悄悄抢鼠标 → 盲目点击”。**DSH-Glide** 将现代实时桌面伴随交互带入 DeepSeek Harness，同时保持 100% 开源洁净室实现、零重型依赖和极速启动：
 
-| Capability | Classic MCP Screenshot/Click | **DSH-Glide** |
+| 能力 | 传统 MCP 截图/点击 | **DSH-Glide** |
 |---|---|---|
-| Screen awareness | Raw full-screen dump | DPI-aware capture + Windows UIA semantic tree (`@obsN:eM`) + auto 100px grid for Chromium/Electron apps |
-| "Show me, don't touch" | Not supported | **Full-screen transparent click-through canvas** (pixel-exact UIA boxes & labels + **glowing yellow target-window frame**) |
-| Mouse visibility & safety | Silently steals your cursor | **Smooth virtual cursor with click ripple** + **pointer auto-restore** + **global Double-Esc agent-turn stop** + opt-in **Guardian two-phase confirmation** |
-| Cross-window speed | Separate round-trips per step | **Mixed `POST /batch`**: `activate` + `observeAfter` (screenshot + UIA `@obsN:eM`) + combined `box`/`text`/`focus`/`paste`/`clear` |
-| Stuck keys / emergency abort | Risky on failure | **`InputGuard` down/up pairing** + topmost **TaskPill Stop** + `/stop` & `/resume` |
-| Desktop footprint | Heavy Electron / browser | Lightweight native **Python 3 + Win32 Layered Window** (zero npm runtime deps) |
-| DSH integration | External config | Native **Cordis bundle** + composer pill & voice mic (`conversation.input.left`) |
+| 屏幕感知 | 整屏原图直传 | DPI 感知截屏 + Windows UIA 语义树（`@obsN:eM`）+ Chromium/Electron 自动 100px 标尺网格 |
+| “指给你看，不动鼠标” | 不支持 | **全屏透明点击穿透画布**（UIA 像素级精准框注 + **操作中目标窗口黄色发光边框**） |
+| 光标可见与安全感 | 毫无征兆抢占光标 | **平滑虚拟光标与点击涟漪** + **实体鼠标自动归还** + **全局双击 Esc 联动秒停** + 可选 **Guardian 两阶段确认** |
+| 跨窗口操作速度 | 逐步往返延迟高 | **混合 `POST /batch`**：`activate` + `observeAfter` 同回合返回截图与 UIA `@obsN:eM`，支持标注与代操混排一次完成 |
+| 中英双语原生体验 | 纯英文硬编码 | DSH 侧边面板、桌面 **TaskPill 悬浮胶囊**与 **Guardian 确认卡片**均按 DSH / Windows 系统语言自动切换中文或英文 |
+| 急停与防卡键 | 异常中断易卡键 | **`InputGuard` 按下/抬起成对追踪** + 置顶 **TaskPill 急停** + 恢复机制 |
+| 桌面端开销 | 重型 Electron 壳 | 轻量原生 **Python 3 + Win32 Layered Window**（零运行时 npm 依赖） |
+| DSH 集成体验 | 手动配置外部服务 | 原生 **Cordis Bundle** + 输入框左侧胶囊开关与语音麦克风（`conversation.input.left`） |
 
 ---
 
-## Architecture
+## 系统架构
 
 ```mermaid
 flowchart LR
-    DSH["DeepSeek Harness (Cordis Host)"]
-    UI["Composer Pill & Popover (lib/client.js)"]
-    Plugin["DSH-Glide Plugin (lib/index.js + lib/dsl.js)"]
-    Bridge["Companion Bridge (Bearer Token HTTP)"]
-    Comp["Windows Overlay Companion (Python 3 + Win32)"]
-    Canvas["Transparent Click-Through Canvas & Virtual Cursor"]
-    Guard["Guardian Two-Phase Confirm & TaskPill Stop"]
+    DSH["DeepSeek Harness (Cordis 宿主)"]
+    UI["输入框胶囊与悬浮面板 (lib/client.js)"]
+    Plugin["DSH-Glide 插件 (lib/index.js + lib/dsl.js)"]
+    Bridge["伴随进程桥接 (Bearer Token HTTP)"]
+    Comp["Windows 桌面覆层伴随进程 (Python 3 + Win32)"]
+    Canvas["全屏透明点击穿透画布 & 虚拟光标"]
+    Guard["Guardian 两阶段确认 & TaskPill 急停"]
     Input["Win32 SendInput + InputGuard"]
 
     UI <-->|/dsh-glide/state,toggle,stop,resume| Plugin
     DSH <-->|glide_observe / annotate / control / session| Plugin
     Plugin <--> Bridge
-    Bridge <-->|127.0.0.1 + 32B Bearer Token| Comp
+    Bridge <-->|127.0.0.1 + 32字节随机 Token| Comp
     Comp --> Canvas
     Comp --> Guard
-    Guard -->|Approved| Input
+    Guard -->|用户放行| Input
 ```
 
 ---
 
-## Registered DSH Tools
+## 注册到 DSH 的原生工具
 
-Once enabled for the current session via the **Glide** pill in the DSH composer:
+在 DSH 输入框左侧点击 **Glide 桌面** 胶囊开启本会话权限后，模型即可调用 4 个精简工具：
 
-1. **`glide_observe`** — DPI-aware desktop or active-window capture (`jpeg` quality `82`, `maxDimension: 1280`) paired with a zero-dependency **Windows UIA COM MTA worker** (`uia: true` by default). Automatically overlays a subtle 100px coordinate ruler (`grid: "auto"`) when a Chromium/Electron window exposes `<= 6` UIA controls, and optionally lists visible desktop windows (`includeWindows: true`). Returns `observation_id`, `window` identity, `frame` (`scale_x`/`scale_y`), interactive `elements` (`@obsN:eM`, password fields redacted), and structured `noticeReason` fallback for text-only models.
-2. **`glide_annotate`** — Draw pixel-accurate highlight boxes and callouts on the transparent click-through canvas. Supports semantic UIA element targeting (`box @obsN:eM #22d3ee`, `text @obsN:eM #22d3ee: Label` — snaps directly to exact `rect_px` and auto-places labels without top-edge clipping) as well as explicit physical coordinates (`text X,Y` top-left / `nw` anchor), cursor glide, and `clear`, without emitting any real mouse/keyboard input.
-3. **`glide_control`** — Single-writer local `POST /batch` pipeline with idempotent `command_id` & `generation` safety. Supports cross-window `activate`, atomic UTF-16 clipboard `paste`, semantic UIA commands (`invoke @obsN:eM`, `focus`, `set_value field="..." value="..."`, with automatic `fallback_click` when a control lacks a UIA pattern), and coordinate DSL (`move X,Y [instant|fast|normal|slow]`, `click`, `scroll`, `type`, `hotkey`, `selection`). Runs confirmation-free by default (`guardian: "auto"`) with visible virtual-cursor glide + click ripple, while staying interruptible at any moment via physical mouse movement or Double-Esc; opt in to `guardian: "confirm"` for two-phase local approval. Pass `observeAfter: true` to attach a settled screenshot via **DisplayFrameFence** in the same turn.
-4. **`glide_session`** — Inspect companion status & recent audit timeline (`state`), run environment diagnostics (`doctor`), or trigger emergency `stop` (enable and resume from the DSH web client menu).
+1. **`glide_observe`**：DPI 感知全屏/前台窗口截屏（默认 `jpeg` 质量 `82`、最长边 `1280`）+ 零依赖 **Windows UIA COM MTA 语义扫描**（默认 `uia: true`）。当 Chromium/Electron 窗口暴露的 UIA 控件 `<= 6` 个时自动叠加 100px 标尺网格（`grid: "auto"`），并支持 `includeWindows: true` 返回当前可见桌面窗口列表。输出 `observation_id`、`window` 身份、`frame`（`scale_x`/`scale_y`）及交互元素清单（`@obsN:eM`，自动屏蔽密码明文）。
+2. **`glide_annotate`**：在透明点击穿透覆层上画像素级精准高亮框与标注文字。原生支持 UIA 语义元素引用（`box @obsN:eM #22d3ee`、`text @obsN:eM #22d3ee: 标签` —— 自动按精确 `rect_px` 严丝合缝贴齐，并在框上方/下方自动避让防截断），同时兼容物理像素坐标（`text X,Y` 左上角 `nw` 锚点）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
+3. **`glide_control`**：单写者本地 `POST /batch` 流水线（带 `command_id` 幂等与 `generation` 防漂移）。支持跨窗口 `activate`、UTF-16 剪贴板原子直贴 `paste`、UIA 语义指令（`invoke @obsN:eM`、`focus`、`set_value field="..." value="..."`，无 pattern 时自动安全回退坐标点击）、标注混排与坐标 DSL。默认采用免打扰 `guardian: "auto"` 模式（带 120ms 虚拟光标滑行与青色点击涟漪，随时可通过全局双击 `Esc` 或顶部胶囊 **急停** 立即中止并取消当前回合，也支持 `--takeover` 开启晃动鼠标暂停）；也可随时切换为 `guardian: "confirm"` 两阶段本地确认。传入 `observeAfter: true` 可同回合带回稳定结果截图与 UIA 元素清单。
+4. **`glide_session`**：查询伴随服务健康状态与最近审计时间线（`state`）、运行环境自检（`doctor`）或触发全局急停（`stop`）；开启与恢复请在 DSH 前端胶囊菜单中操作。
 
 ---
 
-## Compact Glide DSL
+## 紧凑 Glide DSL 语法
 
-Instead of verbose nested JSON per click, models can send crisp, readable action scripts:
+告别冗长的嵌套 JSON，模型可用极简可读指令控制画布与桌面：
 
 ```text
 activate title="Antigravity"
 box 420,260,320,64 #00d4ff
-text 420,232 #00d4ff: Target Submit Button
+text 420,232 #00d4ff: 目标提交按钮
 move 580,292 fast
 click left 580,292
-paste "Multi-line UTF-8 text\npasted atomically in 50ms!"
+paste "支持多行与中文的长文本\n通过剪贴板 50ms 原子直贴！"
 hotkey CTRL+ENTER
 scroll -360
 clear
@@ -84,100 +87,100 @@ clear
 
 ---
 
-## Security & Threat Model
+## 安全与威胁模型
 
-- **Session-gated by default**: Desktop control starts `off` until explicitly enabled from the DSH composer pill.
-- **First-run execution mode chooser (remembered across sessions)**:
-  - The first time you click the **Glide** pill to turn it on, DSH-Glide asks you once to pick your preferred default mode (`Smooth Auto` vs `Two-Phase Confirm`), remembers it in `~/.dsh/dsh-glide-prefs.json`, and never interrupts again (you can switch anytime from the menu or override via `cordis.patch.yml`).
-- **Smooth Auto (`guardian: "auto"`)**:
-  - Batches execute confirmation-free with a visible virtual-cursor glide (120ms `fast` default), cyan click ripple, and topmost `TaskPill` indicator.
-  - **Non-intrusive control & global Double-Esc stop**: Native controls use mouse-free Windows UIA; coordinate clicks settle briefly (~25ms) and restore your hardware pointer when you haven't moved it yourself, leaving the Glide virtual cursor visible. Double-tapping `Esc` (via `WH_KEYBOARD_LL`) or clicking TaskPill **Stop** immediately revokes companion authority, blocks all subsequent companion endpoints, **cancels the active DSH agent turn via `sessionController.cancel`**, hides the virtual cursor and target border, and releases all held keys (optional `--takeover` flag enables pause-on-mouse-move if desired).
-  - **Window-bound batches & deadline enforcement**: Every `/batch` binds to its active target `WindowIdentity` (`HWND + PID + process creation time`, updated explicitly on `activate`) and aborts with `stale_target` if foreground focus drifts before keyboard/click injection. Batches also carry a server-side `deadline_ms` budget so timed-out client calls cannot leave orphaned input running.
-- **Two-Phase Confirm (`guardian: "confirm"`)**:
-  - The virtual cursor glides to the target and opens a local-hardware-verified `Confirm / Cancel` card (`GetCurrentInputMessageSource` rejects synthetic/scripted approvals).
-  - **Session trust window (`guardianTrustSeconds`, default `300s`)**: One approval covers subsequent low-risk steps in the same session, while destructive/high-risk hotkeys or UIA target names prompt independently.
-- **Stuck-input protection (`InputGuard`) & Password Redaction**: Every `down` transition is tracked and released in reverse order on `/stop`, TaskPill **Stop**, or cross-session ownership handoff; UIA password fields are redacted before returning to the model.
-- **Hardened loopback IPC**: The companion binds strictly to `127.0.0.1` on an ephemeral port, authenticates `POST` endpoints and `GET /state` with a per-launch 32-byte random Bearer token (constant-time HMAC), enforces a 64 KiB body cap, **rejects any browser `Origin` header and foreign `Host` header (anti-DNS-rebinding)**, and sets `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`.
-- **Privacy & Data Flow**: Screenshots and Windows UIA element trees are sent to the model provider you configured in DSH (never to any third-party DSH-Glide server). Optional experimental cloud STT sends recorded audio only to the `GLIDE_STT_URL` endpoint you configure.
-- **Known Limitations**:
-  - **OS**: Windows 10 (build 2004+ recommended for `WDA_EXCLUDEFROMCAPTURE` clean screenshots) / Windows 11 only.
-  - **UIPI / UAC**: Windows blocks `SendInput` against elevated/admin windows and the UAC Secure Desktop unless running elevated.
-  - **Hover menus & clipboard**: Auto-restoring the pointer after coordinate clicks may close hover-sensitive submenus; `paste` replaces clipboard text (`CF_UNICODETEXT`).
-  - **Voice input**: Marked **Experimental**; requires local `faster-whisper` model download or a configured `GLIDE_STT_URL`.
+- **按会话默认关闭**：需用户在 DSH 输入框胶囊中显式开启，模型才可调用桌面控制工具。
+- **首次开启二选一（永久记住，后续零打扰）**：
+  - 首次点击 **Glide 桌面** 开启时，弹窗让你一次性选择默认执行模式（**丝滑免确认 `auto`** 或 **两阶段确认 `confirm`**），选择会持久化至 `~/.dsh/dsh-glide-prefs.json`（后续随时可在右侧菜单或 `cordis.patch.yml` 切换）。
+- **丝滑免确认模式（`guardian: "auto"`）**：
+  - 整批动作零弹窗连续执行，配合 120ms 虚拟光标滑行、青色点击涟漪与顶部 `TaskPill` 实时状态指示（中文系统/界面自动显示「执行中 / 急停 / 已急停 · 双击 Esc」，也可通过 `GLIDE_LANG=zh|en` 手动覆盖）。
+  - **不抢鼠标 + 全局双击 `Esc` 联动秒停**：原生控件优先走无鼠标 Windows UIA；坐标点击后会短等约 25ms 让目标应用处理完消息，且仅在用户未挪动鼠标时自动归还实体指针。需要叫停时**全局双击 `Esc`**（`WH_KEYBOARD_LL`）或点击顶部 `TaskPill` **急停** 立即撤销伴随执行权、拦截所有后续伴随接口，并**通过 DSH 官方 `sessionController.cancel` 直接取消当前 Agent 回合**，同时隐藏虚拟光标与黄色边框并释放所有按键（也支持 `--takeover` 开启晃动鼠标自动暂停）。
+  - **目标窗口绑定与服务端超时预算**：每个 `/batch` 自动绑定当前目标窗口身份（`HWND + PID + 创建时间`，`activate` 显式更新绑定），若键鼠发送前前台窗口漂移则立即中止并报 `stale_target`；同时传入 `deadline_ms` 服务端预算，防止客户端超时后伴随侧继续遗留执行。
+- **两阶段确认模式（`guardian: "confirm"`）**：
+  - 虚拟光标滑至目标旁弹出 `确认 / 取消`（英文界面为 `Confirm / Cancel`）浮卡，底层通过 `GetCurrentInputMessageSource` 仅接受真实硬件点击，拒绝脚本伪造放行；
+  - **会话信任窗口（`guardianTrustSeconds`，默认 `300` 秒）**：确认一次后窗口内低风险动作免重复弹窗，高危快捷键或高危 UIA 名称仍独立确认。
+- **防卡键与密码脱敏**：`InputGuard` 追踪全部按下状态并在急停、TaskPill **急停** 或跨会话交接时逆序释放；UIA 树扫描自动屏蔽密码框明文。
+- **抗 DNS 重绑定回环通信**：伴随进程仅监听 `127.0.0.1` 随机空闲端口，所有 `POST` 接口与 `GET /state` 均要求 32 字节随机 Bearer Token 恒定时间鉴权，限制 64 KiB 请求体上限，**强制校验 `Host` 并拒绝任何浏览器 `Origin` 请求头**，返回 `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`。
+- **隐私与数据流说明**：截屏与 Windows UIA 元素树仅发送给**你在 DSH 中自行配置的模型服务商**（无任何 DSH-Glide 第三方服务器）。开启可选实验性云端语音时，音频仅发送至你配置的 `GLIDE_STT_URL`。
+- **已知限制**：
+  - **系统要求**：仅支持 Windows 10（推荐 2004 及以上以支持 `WDA_EXCLUDEFROMCAPTURE` 截屏零污染）与 Windows 11。
+  - **权限边界（UIPI / UAC）**：普通权限下 Windows 会拦截对管理员提权窗口与 UAC 安全桌面的 `SendInput`。
+  - **悬停菜单与剪贴板**：坐标点击后自动归还鼠标可能导致依赖悬停的下拉子菜单收起；`paste` 会替换当前文本剪贴板内容（`CF_UNICODETEXT`）。
+  - **语音输入**：当前标注为 **实验性（Experimental）**，需首次下载本地 `faster-whisper` 模型或配置 `GLIDE_STT_URL`。
 
 ---
 
-## Quick Start
+## 快速上手
 
-### 1. Run Environment Doctor & Try the Live Overlay Demo
+### 1. 运行环境自检（Doctor）与体验覆层 Demo
 
-Verify Python, `Pillow`, `tkinter`, DPI awareness, and UIA in one command (also available inside DSH via the **Doctor** button in the Glide menu or `glide_session({ action: "doctor" })`):
+一键检查 Python（自动识别 Windows Store 占位程序）、`Pillow`、`tkinter`、DPI 感知与 UIA 状态（也可在 DSH 右侧菜单点击 **「环境自检」** 或调用 `glide_session({ action: "doctor" })`）：
 
 ```powershell
 npm run doctor
-# or: python -m companion.doctor
+# 或：python -m companion.doctor
 ```
 
-See the transparent canvas, virtual cursor, TaskPill, and Guardian bar on your Windows desktop right now (safe dry-run mode emits zero real clicks):
+立即在桌面体验安全 Dry-Run 覆层 Demo（不产生真实点击），或一键录制 README 演示动图：
 
 ```powershell
 python scripts/demo_overlay.py
-# Record a lightweight README/demo GIF (showcase or --mode live):
+# 录制轻量 GIF 演示（默认安全展示模式；加 --mode live --duration 15 可录制你的真实操作）：
 python scripts/record_demo_gif.py
 ```
 
-### 2. Install into DeepSeek Harness
+### 2. 安装到 DeepSeek Harness
 
-- **DSH Desktop (Electron) — from GitHub (Recommended)**: Open **Settings → Plugins → Install**, and enter:
+- **DSH Desktop（桌面客户端，推荐从 GitHub 安装）**：打开 **设置 → 插件 → 安装插件**，输入：
   - `github:1581691211/dsh-glide`
-- **DSH Desktop — local development junction**:
-  - `link:/path/to/dsh-glide` *(mounts a local checkout directly without copying files)*
-  *(Note: the `desktop` profile is managed exclusively by the Electron app, so `dsh plugin --profile desktop` is intentionally blocked by the CLI.)*
-- **DSH Web profile (CLI)**:
+- **DSH Desktop（本地源码开发挂载）**：
+  - `link:/path/to/dsh-glide` *（通过本地目录直接挂载源码，修改代码实时生效不产生副本）*
+  *（注：`desktop` profile 由 Electron 桌面端独占管理，CLI 不允许直接操作 `--profile desktop`。）*
+- **DSH Web 模式（CLI）**：
 
 ```powershell
 dsh plugin --profile web add github:1581691211/dsh-glide
 ```
 
-Then restart/reload DSH and click the **Glide** pill on the left side of the conversation composer.
+重载 DSH 后，点击对话输入框左侧的 **Glide 桌面** 胶囊即可开关及切换 Guardian 模式。
 
-### 3. Run Automated Tests
+### 3. 运行自动化测试
 
 ```powershell
-# Python companion unit & headless HTTP tests
+# Python 伴随服务单元测试与无头 HTTP 集成测试
 python -m unittest discover -s tests -v
 
-# Node.js DSL, Cordis plugin & live companion integration tests
+# Node.js DSL、Cordis 插件与真实伴随进程端到端测试
 node --test tests/dsl.test.mjs tests/plugin.test.mjs
 ```
 
 ---
 
-## Voice Input (Experimental — Offline & Cloud STT)
+## 语音输入（实验性 · 离线 & 云端双引擎）
 
-> **Experimental**: Windows `winmm.dll` capture, DSH composer injection, `steer` mode, and 1.5s deduplication are implemented and unit-tested; end-to-end live transcription with local Whisper models requires downloading a model on first run (or configuring an OpenAI-compatible STT endpoint) and is marked **Experimental**.
+> **实验性功能（Experimental）**：Windows `winmm.dll` 录音、DSH 输入框回填、`steer` 插话与 1.5s 防重已完成代码实现与单元测试；端到端本地 Whisper 模型转写需首次下载模型（或配置 OpenAI 兼容 STT 接口），当前标注为 **实验性**。
 
-Click the **microphone** button next to the **Glide** pill in the DSH composer to try voice input:
-- **Zero-dependency Windows capture**: Pure Win32 `winmm.dll` 16 kHz mono PCM recording with live RMS audio level driving the 4-bar frosted `TaskPill` waveform.
-- **Pluggable transcription**:
-  - **Offline local**: Uses `faster-whisper` automatically (set `GLIDE_WHISPER_MODEL=small` or a local model directory; optionally set `HF_ENDPOINT` for mirror acceleration).
-  - **OpenAI-compatible API**: Set `GLIDE_STT_URL` (e.g. `https://api.openai.com/v1/audio/transcriptions`) and `GLIDE_STT_API_KEY` (alias `GLIDE_STT_KEY`, plus optional `GLIDE_STT_MODEL`) for zero-download cloud transcription.
-- **Native composer injection & direct send**: Inserts transcripts directly at the cursor via DSH's `inputActions.captureInsertion()` / `insertText()` (with conflict audit logging and clipboard fallback), or enable **Voice + Screen** / **Steer Mode** to send voice transcripts with a pre-captured desktop screenshot directly through `sessionController.prompt` (`queue` or `steer` mode) with 1.5s idempotent deduplication.
+点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可体验语音输入：
+- **零额外依赖原生录音**：基于 Windows `winmm.dll` 的 16 kHz 单声道录音，实时音量电平驱动顶部玻璃 `TaskPill` 4 柱声纹跃动。
+- **可插拔转写引擎**：
+  - **本地离线**：自动调用 `faster-whisper`（可通过环境变量 `GLIDE_WHISPER_MODEL` 指定模型名或本地目录，国内可配 `HF_ENDPOINT` 镜像）。
+  - **OpenAI 兼容接口**：配置 `GLIDE_STT_URL` 与 `GLIDE_STT_API_KEY`（兼容别名 `GLIDE_STT_KEY`，可选 `GLIDE_STT_MODEL`）即可零模型下载转写。
+- **无缝回填输入框与带屏直发 / 插话**：优先通过 DSH 官方 `inputActions.captureInsertion()` / `insertText()` 直接插入到光标处（冲突记录至审计并自动退回剪贴板）；开启 **语音带屏直发** 与 **Steer 插话模式** 后，可通过 `sessionController.prompt`（支持 `queue` / `steer` 与 1.5s 幂等防重）将语音转写与预捕获的桌面截图直接发给模型。
 
-## Requirements
+## 环境要求
 
-- **OS**: Windows 10 / 11
-- **Node.js**: `>= 22` (zero runtime npm dependencies)
-- **Python**: `>= 3.10` with `Pillow` (`PIL`) and `tkinter` (standard Windows Python installer)
+- **系统**：Windows 10 / 11
+- **Node.js**：`>= 22`（零运行时 npm 依赖）
+- **Python**：`>= 3.10`（需自带 `tkinter` 与 `Pillow`）
 
-## Roadmap
+## 路线图
 
-- [x] **Phase 1**: Transparent Win32 click-through overlay, virtual cursor, TaskPill, Guardian two-phase confirmation + session trust window, `InputGuard` `SendInput`, DSH Cordis plugin & composer pill
-- [x] **Phase 2**: Skydive-grade per-pixel alpha Win32 visual engine (minimal collaborative cursor, frosted glass TaskPill & Guardian cards) + pluggable Win32 voice capture & STT composer injection
-- [x] **Phase 3 (v0.3.0–v0.3.1 Speed & Authority)**: Reusable Win32 GDI fast capture + `DisplayFrameFence`, single-HTTP `/batch` pipeline, single-writer `ActionScheduler` + `generation`/`command_id` idempotency, global double-Esc stop, physical takeover pause & local-only Guardian input verification
-- [x] **Phase 4A (v0.4.0 Semantic Grounding)**: `WindowIdentity`, 64 MiB `FrameStore`, zero-dependency `ctypes` COM MTA `UIAWorker`, semantic DSL (`invoke`/`focus`/`set_value`), password redaction & high-risk target approval
-- [ ] **Phase 4B (v0.4.1–v0.6.0)**: Conditional batch (`wait_for` / `assert`), WGC window privacy mode + local OCR, and optional in-DSH Gemini Live full-duplex voice mode
+- [x] **Phase 1**：Win32 全屏透明点击穿透覆层、虚拟光标、TaskPill 悬浮胶囊、Guardian 两阶段确认与信任窗口、`InputGuard` `SendInput`、DSH Cordis 插件与前端胶囊插槽
+- [x] **Phase 2**：Skydive 级逐像素 Alpha 视觉引擎（极简协作光标、中英自适应磨砂玻璃胶囊与 Guardian 浮卡）+ Win32 原生录音与可插拔离线/云端语音转写回填
+- [x] **Phase 3（v0.3.0–v0.3.1 极速与权限内核）**：常驻 Win32 GDI 复帧截屏 + `DisplayFrameFence`、单次 `/batch` 流水线、单写者 `ActionScheduler` + `generation`/`command_id` 幂等、全局双击 `Esc` 急停、物理鼠标接管暂停与本地输入源校验
+- [x] **Phase 4A（v0.4.0–v0.4.5 语义定位与体验精修）**：`WindowIdentity`、64 MiB `FrameStore`、零依赖 `ctypes` COM MTA `UIAWorker`、语义 DSL（`invoke`/`focus`/`set_value`）、黄色目标窗口边框、服务端超时预算、目标窗口防漂移与全链路中英双语自适应
+- [ ] **Phase 4B（v0.5.0+）**：条件化 Batch（`wait_for`/`assert`）、WGC 私密窗口捕获与本地 OCR、DSH 内可选 Gemini Live 实时语音模式
 
-## License
+## 开源协议
 
 [MIT](./LICENSE)

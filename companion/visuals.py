@@ -1,7 +1,11 @@
 """Supersampled, straight-alpha desktop visuals, independent of the window system."""
 
+import ctypes
+import locale as _pylocale
 import math
 import os
+import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -17,6 +21,109 @@ TONES = {
     "ready": "#34d399",
     "listening": "#a78bfa",
 }
+
+_PILL_ZH = {
+    "working": "执行中",
+    "ready": "就绪",
+    "stopped": "已急停",
+    "stopped · double-esc": "已急停 · 双击 Esc",
+    "paused · takeover": "已暂停 · 用户接管",
+    "awaiting confirmation": "等待确认",
+    "listening...": "正在聆听…",
+    "listening…": "正在聆听…",
+    "transcribing...": "正在转写…",
+    "transcribing…": "正在转写…",
+    "ready · approved": "就绪 · 已允许",
+    "cancelled by user": "用户已取消",
+    "timeout by user": "确认已超时",
+}
+
+_MOUSE_BUTTON_ZH = {"left": "左键", "right": "右键", "middle": "中键"}
+_SELECTION_ZH = {"copy": "复制", "cut": "剪切", "paste": "粘贴", "select_all": "全选"}
+
+
+def _detect_system_locale():
+    for env_key in ("GLIDE_LANG", "GLIDE_LOCALE"):
+        value = os.environ.get(env_key, "").strip().lower()
+        if value:
+            return "zh" if value.startswith("zh") else "en"
+    if sys.platform == "win32":
+        try:
+            lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+            if (lang_id & 0x3FF) == 0x04:  # LANG_CHINESE
+                return "zh"
+        except Exception:
+            pass
+    try:
+        loc = (_pylocale.getlocale()[0] or "").lower()
+        if loc.startswith("zh") or "chinese" in loc:
+            return "zh"
+    except Exception:
+        pass
+    for env_key in ("LC_ALL", "LANG"):
+        value = os.environ.get(env_key, "").strip().lower()
+        if value.startswith("zh") or "chinese" in value:
+            return "zh"
+    return "en"
+
+
+def resolve_locale(lang=None):
+    """Return canonical UI locale ('zh' or 'en'), auto-detecting Windows UI language."""
+    if isinstance(lang, str) and lang.strip():
+        return "zh" if lang.strip().lower().startswith("zh") else "en"
+    return _detect_system_locale()
+
+
+def localize_pill_text(text, lang=None):
+    """Translate canonical companion pill statuses for Chinese UI while keeping custom text."""
+    raw = str(text)
+    if resolve_locale(lang) != "zh":
+        return raw
+    stripped = raw.strip()
+    mapped = _PILL_ZH.get(stripped.casefold())
+    if mapped is not None:
+        return mapped
+    if stripped.casefold().startswith("working · "):
+        return "执行中 · " + stripped[10:]
+    return raw
+
+
+def localize_action_summary(summary, lang=None):
+    """Translate canonical Guardian action summaries into concise Chinese when locale is 'zh'."""
+    raw = str(summary)
+    if resolve_locale(lang) != "zh":
+        return raw
+    stripped = raw.strip()
+    if stripped.casefold() == "allow action?":
+        return "允许执行此操作？"
+
+    m = re.match(r"^Move (\([^)]+\))$", stripped)
+    if m:
+        return f"移动光标 {m.group(1)}"
+    m = re.match(r"^(Click|Double click|Press|Release) (left|right|middle) (\([^)]+\))$", stripped)
+    if m:
+        verbs = {"Click": "点击", "Double click": "双击", "Press": "按下", "Release": "松开"}
+        return f"{verbs[m.group(1)]}{_MOUSE_BUTTON_ZH[m.group(2)]} {m.group(3)}"
+    m = re.match(r"^Scroll (vertical|horizontal) (-?\d+) (\([^)]+\))$", stripped)
+    if m:
+        axis = "横向" if m.group(1) == "horizontal" else "纵向"
+        return f"{axis}滚动 {m.group(2)} {m.group(3)}"
+    m = re.match(r"^Hotkey (.+)$", stripped)
+    if m:
+        return f"快捷键 {m.group(1)}"
+    m = re.match(r"^(Paste|Type) text \((\d+) chars\): (.*)$", stripped)
+    if m:
+        verb = "粘贴文本" if m.group(1) == "Paste" else "输入文本"
+        return f"{verb}（{m.group(2)} 字）：{m.group(3)}"
+    m = re.match(r"^Selection (\w+)$", stripped)
+    if m:
+        op = _SELECTION_ZH.get(m.group(1), m.group(1))
+        return f"选区操作：{op}"
+    m = re.match(r"^(Invoke|Focus|Set value) (.+) (\([^)]+\))$", stripped)
+    if m:
+        verbs = {"Invoke": "触发控件", "Focus": "聚焦控件", "Set value": "设置文本"}
+        return f"{verbs[m.group(1)]} {m.group(2)} {m.group(3)}"
+    return raw
 
 
 @lru_cache(maxsize=32)
@@ -192,26 +299,31 @@ def render_cursor(pulse=0.0, accent="#22d3ee"):
     return base.copy(), hotspot
 
 
-@lru_cache(maxsize=32)
-def _pill_base(text, tone, hover_stop):
+@lru_cache(maxsize=64)
+def _pill_base(text, tone, hover_stop, lang):
     accent = TONES.get(tone, TONES["working"])
-    text = _fit_text(text, 15, 416, bold=True)
-    text_width = math.ceil(_font(15, True).getlength(text) / SSAA)
-    width = max(232, 150 + text_width)
+    display_text = localize_pill_text(text, lang)
+    stop_label = "急停" if lang == "zh" else "Stop"
+    display_text = _fit_text(display_text, 15, 416, bold=True)
+    text_width = math.ceil(_font(15, True).getlength(display_text) / SSAA)
+    stop_text_w = math.ceil(_font(11, True).getlength(stop_label) / SSAA)
+    stop_width = max(59, stop_text_w + 32)
+    width = max(232, 91 + stop_width + text_width)
     surface = _Surface(width, 66)
     _glass(surface, (10, 9, width - 10, 55), 23, accent)
-    surface.text((57, 32), text, 15, "#f1f5f9", bold=True)
-    stop = (width - 78, 18, width - 19, 46)
+    surface.text((57, 32), display_text, 15, "#f1f5f9", bold=True)
+    stop = (width - 19 - stop_width, 18, width - 19, 46)
     surface.rounded(stop, 14, (127, 42, 59, 255) if hover_stop else (42, 49, 64, 255),
                     (251, 113, 133, 215) if hover_stop else (110, 123, 147, 145))
     surface.rounded((stop[0] + 9, 28, stop[0] + 17, 36), 1.5, "#fda4af")
-    surface.text((stop[0] + 22, 32), "Stop", 11, "#f8dce2", bold=True)
+    surface.text((stop[0] + 22, 32), stop_label, 11, "#f8dce2", bold=True)
     return surface.finish(), stop
 
 
-def render_pill(text, tone="working", phase=0.0, hover_stop=False, audio_level=None):
+def render_pill(text, tone="working", phase=0.0, hover_stop=False, audio_level=None, locale=None):
     """Render a glass task capsule with a four-bar animated emblem."""
-    base, stop = _pill_base(text, tone, hover_stop)
+    lang = resolve_locale(locale)
+    base, stop = _pill_base(text, tone, hover_stop, lang)
     image = base.copy()
     accent = TONES.get(tone, TONES["working"])
     # Only the emblem is redrawn at animation speed; the glass and text are static.
@@ -232,30 +344,35 @@ def render_pill(text, tone="working", phase=0.0, hover_stop=False, audio_level=N
     return image, {"stop": stop}
 
 
-@lru_cache(maxsize=32)
-def _guardian_base(summary, hover):
-    summary = _fit_text(summary, 16, 408, bold=True)
-    width = max(310, math.ceil(_font(16, True).getlength(summary) / SSAA) + 56)
+@lru_cache(maxsize=64)
+def _guardian_base(summary, hover, lang):
+    display_summary = localize_action_summary(summary, lang)
+    display_summary = _fit_text(display_summary, 16, 408, bold=True)
+    header_label = "Guardian 安全确认" if lang == "zh" else "Guardian"
+    confirm_label = "确认" if lang == "zh" else "Confirm"
+    cancel_label = "取消" if lang == "zh" else "Cancel"
+    width = max(310, math.ceil(_font(16, True).getlength(display_summary) / SSAA) + 56)
     height = 146
     surface = _Surface(width, height)
     _glass(surface, (10, 8, width - 10, height - 11), 18, TONES["confirm"])
     surface.ellipse((26, 24, 32, 30), fill=TONES["confirm"])
-    surface.text((40, 27), "Guardian", 12, "#fcd88a", bold=True)
-    surface.text((26, 53), summary, 16, "#f1f5f9", bold=True)
+    surface.text((40, 27), header_label, 12, "#fcd88a", bold=True)
+    surface.text((26, 53), display_summary, 16, "#f1f5f9", bold=True)
     confirm = (26, 75, width - 124, 111)
     cancel = (width - 114, 75, width - 26, 111)
     surface.rounded(confirm, 18, "#34d399" if hover == "confirm" else "#1b9e79",
                     "#92f5ce" if hover == "confirm" else "#47cfa2")
     surface.rounded(cancel, 18, "#354152" if hover == "cancel" else "#1b2534", "#536176")
-    surface.text(((confirm[0] + confirm[2]) / 2, 93), "Confirm", 13, "#052b22", True, "mm")
-    surface.text(((cancel[0] + cancel[2]) / 2, 93), "Cancel", 13, "#dce5ee", True, "mm")
+    surface.text(((confirm[0] + confirm[2]) / 2, 93), confirm_label, 13, "#052b22", True, "mm")
+    surface.text(((cancel[0] + cancel[2]) / 2, 93), cancel_label, 13, "#dce5ee", True, "mm")
     surface.rounded((26, 120, width - 26, 123), 1.5, "#303b48")
     return surface.finish(), confirm, cancel
 
 
-def render_guardian(summary, progress=1.0, hover=None):
+def render_guardian(summary, progress=1.0, hover=None, locale=None):
     """Render a confirmation card and its two button hit rectangles."""
-    base, confirm, cancel = _guardian_base(summary, hover)
+    lang = resolve_locale(locale)
+    base, confirm, cancel = _guardian_base(summary, hover, lang)
     image = base.copy()
     progress = min(1.0, max(0.0, progress))
     if progress:
@@ -349,28 +466,33 @@ def render_window_border_edges(width, height, color="#facc15", thickness=10):
 
 
 def render_preview_sheet(path):
-    """Export a QA sheet of every renderer over both dark and light backgrounds."""
+    """Export a QA sheet of every renderer over light (zh) and dark (en) backgrounds."""
     width, height = 1040, 770
     sheet = Image.new("RGBA", (width, height), "#101823")
     draw = ImageDraw.Draw(sheet)
-    draw.text((28, 20), "DSH Glide  /  Visual engine", font=_font(24, True, 1), fill="#f1f5f9")
-    draw.text((29, 58), "Per-pixel alpha · Figma/Skydive cursor · light and dark checks", font=_font(14, False, 1), fill="#9aacbf")
-    for left, colors in ((24, ("#e8edf3", "#cfd9e3")), (532, ("#172231", "#202d3d"))):
+    draw.text((28, 20), "DSH-Glide  /  逐像素 Alpha 视觉引擎 (中英双语自动适配)", font=_font(22, True, 1), fill="#f1f5f9")
+    draw.text((29, 56), "极简协作光标 · 悬浮状态胶囊 · Guardian 确认卡 · 浅色中文 / 深色英文实测", font=_font(13, False, 1), fill="#9aacbf")
+    for left, colors, loc in (
+        (24, ("#e8edf3", "#cfd9e3"), "zh"),
+        (532, ("#172231", "#202d3d"), "en"),
+    ):
         for y in range(92, 752, 20):
             for x in range(left, left + 484, 20):
                 draw.rectangle((x, y, min(x + 19, left + 483), y + 19),
                                fill=colors[((x - left) // 20 + (y - 92) // 20) % 2])
+        working_label = "Working · 正在观察" if loc == "zh" else "Working · Observing"
+        label_text = "目标区域 · 像素级精准框注" if loc == "zh" else "Target Area · Pixel-Exact Box"
         components = [
             (render_cursor()[0], (20, 4)),
             (render_cursor(.50, TONES["confirm"])[0], (164, 4)),
-            (render_pill("Working · 正在观察", "working", .2)[0], (18, 96)),
-            (render_pill("Listening… 正在聆听", "listening", .45, False, audio_level=0.75)[0], (18, 156)),
-            (render_pill("Awaiting confirmation", "confirm", .6, True)[0], (18, 216)),
-            (render_pill("Ready", "ready", .4)[0], (18, 276)),
-            (render_pill("Stopped", "stopped", .8)[0], (18, 336)),
-            (render_guardian("Click left (580, 292)", .68, "confirm")[0], (18, 400)),
+            (render_pill(working_label, "working", .2, locale=loc)[0], (18, 96)),
+            (render_pill("Listening...", "listening", .45, False, audio_level=0.75, locale=loc)[0], (18, 156)),
+            (render_pill("Awaiting confirmation", "confirm", .6, True, locale=loc)[0], (18, 216)),
+            (render_pill("Ready", "ready", .4, locale=loc)[0], (18, 276)),
+            (render_pill("Stopped · Double-Esc", "stopped", .8, locale=loc)[0], (18, 336)),
+            (render_guardian("Click left (580, 292)", .68, "confirm", locale=loc)[0], (18, 400)),
             (render_box_annotation(270, 78, TONES["working"]), (18, 550)),
-            (render_text_annotation("目标区域 · Target", TONES["ready"]), (36, 528)),
+            (render_text_annotation(label_text, TONES["ready"]), (36, 528)),
         ]
         for image, (x, y) in components:
             sheet.alpha_composite(image, (left + x, 92 + y))

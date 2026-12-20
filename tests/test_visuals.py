@@ -1,13 +1,17 @@
 """Unit tests for the Skydive-inspired per-pixel alpha visual renderer."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from PIL import Image
 
 from companion.overlay import Guardian, Overlay
 from companion.server import CompanionServer
 from companion.visuals import (
+    localize_action_summary,
+    localize_pill_text,
     render_box_annotation,
     render_cursor,
     render_guardian,
@@ -15,6 +19,7 @@ from companion.visuals import (
     render_preview_sheet,
     render_text_annotation,
     render_window_border_edges,
+    resolve_locale,
 )
 
 
@@ -127,6 +132,61 @@ class GuardianSummaryForwardingTests(unittest.TestCase):
         self.assertEqual(overlay.confirmation["summary"], "Move (100, 200)")
         guardian.cancel()
         self.assertEqual(guardian.wait(req_id, timeout=1), "cancelled")
+
+
+class OverlayLocalizationTests(unittest.TestCase):
+    def test_resolve_locale_explicit_and_env_override(self):
+        self.assertEqual(resolve_locale("zh"), "zh")
+        self.assertEqual(resolve_locale("zh-CN"), "zh")
+        self.assertEqual(resolve_locale("en-US"), "en")
+        with mock.patch.dict(os.environ, {"GLIDE_LANG": "zh-Hans"}, clear=False):
+            self.assertEqual(resolve_locale(), "zh")
+        with mock.patch.dict(os.environ, {"GLIDE_LANG": "en"}, clear=False):
+            self.assertEqual(resolve_locale(), "en")
+
+    def test_localize_pill_text_zh_and_en(self):
+        self.assertEqual(localize_pill_text("Working", "zh"), "执行中")
+        self.assertEqual(localize_pill_text("Working · 正在观察", "zh"), "执行中 · 正在观察")
+        self.assertEqual(localize_pill_text("Stopped · Double-Esc", "zh"), "已急停 · 双击 Esc")
+        self.assertEqual(localize_pill_text("Paused · Takeover", "zh"), "已暂停 · 用户接管")
+        self.assertEqual(localize_pill_text("Listening...", "zh"), "正在聆听…")
+        self.assertEqual(localize_pill_text("Transcribing...", "zh"), "正在转写…")
+        self.assertEqual(localize_pill_text("Ready", "zh"), "就绪")
+        self.assertEqual(localize_pill_text("自定义提示", "zh"), "自定义提示")
+        self.assertEqual(localize_pill_text("Stopped · Double-Esc", "en"), "Stopped · Double-Esc")
+
+    def test_localize_action_summary_zh_and_en(self):
+        self.assertEqual(localize_action_summary("Allow action?", "zh"), "允许执行此操作？")
+        self.assertEqual(localize_action_summary("Move (100, 200)", "zh"), "移动光标 (100, 200)")
+        self.assertEqual(localize_action_summary("Click left (580, 292)", "zh"), "点击左键 (580, 292)")
+        self.assertEqual(localize_action_summary("Double click right (10, 20)", "zh"), "双击右键 (10, 20)")
+        self.assertEqual(localize_action_summary("Scroll vertical -360 (400, 300)", "zh"), "纵向滚动 -360 (400, 300)")
+        self.assertEqual(localize_action_summary("Hotkey CTRL+S", "zh"), "快捷键 CTRL+S")
+        self.assertEqual(localize_action_summary("Paste text (5 chars): hello", "zh"), "粘贴文本（5 字）：hello")
+        self.assertEqual(localize_action_summary("Selection copy", "zh"), "选区操作：复制")
+        self.assertEqual(localize_action_summary("Invoke Submit (580, 292)", "zh"), "触发控件 Submit (580, 292)")
+        self.assertEqual(localize_action_summary("Click left (580, 292)", "en"), "Click left (580, 292)")
+
+    def test_pill_and_guardian_render_distinct_zh_and_en_frames(self):
+        pill_zh, hits_zh = render_pill("Working", tone="working", phase=0.2, locale="zh")
+        pill_en, hits_en = render_pill("Working", tone="working", phase=0.2, locale="en")
+        self.assertNotEqual(pill_zh.tobytes(), pill_en.tobytes())
+        self.assertIn("stop", hits_zh)
+        self.assertIn("stop", hits_en)
+
+        card_zh, ghits_zh = render_guardian("Click left (580, 292)", progress=0.7, locale="zh")
+        card_en, ghits_en = render_guardian("Click left (580, 292)", progress=0.7, locale="en")
+        self.assertNotEqual(card_zh.tobytes(), card_en.tobytes())
+        self.assertEqual(set(ghits_zh.keys()), {"confirm", "cancel"})
+        self.assertEqual(set(ghits_en.keys()), {"confirm", "cancel"})
+
+    def test_overlay_set_pill_records_locale_without_mutating_canonical_text(self):
+        overlay = Overlay(headless=True)
+        overlay.set_pill("Working", True, False, locale="zh-CN")
+        self.assertEqual(overlay.pill, {"text": "Working", "visible": True})
+        self.assertEqual(overlay.locale, "zh")
+        with self.assertRaises(ValueError):
+            overlay.set_pill("Working", locale=123)
 
 
 if __name__ == "__main__":
