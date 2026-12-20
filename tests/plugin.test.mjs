@@ -646,3 +646,45 @@ test('v0.4.12 adversarial hardening: unsafe voice URL rejected and emergency sto
   assert.equal(stopRes.sent, false)
   if (releasePrompt) releasePrompt({ accepted: true })
 })
+
+test('v0.4.13 Codex P0: stop+resume during voice screenshot capture never dispatches stale prompt', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  const prompted = []
+  let captureStarted = false
+  let releaseCapture = null
+  const origRequest = CompanionBridge.prototype.request
+  CompanionBridge.prototype.request = function (path, body, opts) {
+    if (path === '/capture') {
+      captureStarted = true
+      return new Promise((resolve, reject) => {
+        releaseCapture = resolve
+        opts?.signal?.addEventListener('abort', () => reject(new Error('capture aborted')), { once: true })
+      })
+    }
+    return origRequest.call(this, path, body, opts)
+  }
+  t.after(() => { CompanionBridge.prototype.request = origRequest })
+  host.ctx.sessionController = {
+    async prompt(req, signal) {
+      signal.throwIfAborted()
+      prompted.push(req)
+      return { accepted: true }
+    },
+  }
+  apply(host.ctx, { enabled: true, prefsPath: null, companion })
+
+  assert.equal((await host.route('voice/start', { id: 'p0-s', body: { language: 'zh', captureScreen: false } })).ok, true)
+  const pendingStop = host.route('voice/stop', { id: 'p0-s', body: { autoSend: true, includeScreen: true } })
+  for (let i = 0; i < 40 && !captureStarted; i++) await delay(20)
+  assert.equal(captureStarted, true)
+
+  // Trigger emergency stop AND immediately resume while capture was in flight.
+  await host.route('stop', { id: 'p0-s' })
+  await host.route('resume', { id: 'p0-s' })
+  if (releaseCapture) releaseCapture({ ok: true, format: 'jpeg', data: 'ZmFrZQ==' })
+
+  const res = await pendingStop
+  assert.equal(res.sent, false)
+  assert.equal(prompted.length, 0)
+})
