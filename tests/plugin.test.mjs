@@ -11,7 +11,7 @@ import { CompanionBridge } from '../lib/companion-bridge.js'
 const companion = { args: ['--headless', '--dry-run'] }
 
 function mockContext(services = ['tools', 'webServer']) {
-  const tools = new Map(), routes = new Map(), disposers = []
+  const tools = new Map(), routes = new Map(), listeners = new Map(), disposers = []
   const register = (map, key) => value => {
     assert(!map.has(value[key]))
     map.set(value[key], value)
@@ -21,11 +21,23 @@ function mockContext(services = ['tools', 'webServer']) {
     tools: { register: register(tools, 'name') },
     webServer: { register: register(routes, 'path') },
     get: key => ctx[key],
+    on(event, fn) {
+      const list = listeners.get(event) ?? []
+      list.push(fn)
+      listeners.set(event, list)
+      return () => {
+        const cur = listeners.get(event)
+        if (cur) listeners.set(event, cur.filter(item => item !== fn))
+      }
+    },
+    emit(event, payload) {
+      for (const fn of listeners.get(event) ?? []) fn(payload)
+    },
     effect(fn) { disposers.push(fn()) },
     inject(deps, fn) { if (deps.every(dep => services.includes(dep))) fn(ctx) },
   }
   return {
-    ctx, tools, routes,
+    ctx, tools, routes, listeners,
     async dispose() { for (const dispose of disposers.splice(0).reverse()) await dispose?.() },
     call(name, args = {}, id = 'a', signal = new AbortController().signal) {
       // Mirrors DSH's real ToolRunContext: Agent is `{ id }`.
@@ -552,4 +564,24 @@ test('client locale from web routes forwards cleanly to companion /pill', async 
   assert.equal(annotated.ok, true)
   const session = await host.call('session', { action: 'state' }, 'loc-s')
   assert(session.recentAudit.some(entry => entry.path === '/pill' && entry.ok))
+})
+
+test('agent/assistant-stream forwards live AI reply subtitles and honors captions toggle', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  apply(host.ctx, { enabled: true, prefsPath: null, companion })
+
+  // Start companion via a lightweight annotate call
+  assert.equal((await host.call('annotate', { commands: 'clear' }, 'cap-s')).ok, true)
+  const initialState = await host.route('state', { id: 'cap-s' })
+  assert.equal(initialState.captions, true)
+
+  // Emit official DSH assistant-stream frames
+  host.ctx.emit('agent/assistant-stream', { agent: { id: 'cap-s' }, frame: { type: 'start', attemptId: 'cap-s:1' } })
+  host.ctx.emit('agent/assistant-stream', { agent: { id: 'cap-s' }, frame: { type: 'chunk', chunk: { type: 'text-delta', text: '正在帮你打开 **记事本**…' } } })
+  host.ctx.emit('agent/assistant-stream', { agent: { id: 'cap-s' }, frame: { type: 'end', outcome: { kind: 'committed' } } })
+  await delay(60)
+
+  const disabled = await host.route('toggle', { id: 'cap-s', body: { enabled: true, captions: false } })
+  assert.equal(disabled.captions, false)
 })

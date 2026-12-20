@@ -183,16 +183,16 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
-## 语音输入（实验性 · 离线 & 云端双引擎）
+## 实时流式语音 & 桌面悬浮字幕（纯字幕静默回复）
 
-> **实验性功能（Experimental）**：Windows `winmm.dll` 录音、DSH 输入框回填、`steer` 插话与 1.5s 防重已完成代码实现与单元测试；端到端本地 Whisper 模型转写需首次下载模型（或配置 OpenAI 兼容 STT 接口），当前标注为 **实验性**。
-
-点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可体验语音输入：
-- **零额外依赖原生录音**：基于 Windows `winmm.dll` 的 16 kHz 单声道录音，实时音量电平驱动顶部玻璃 `TaskPill` 4 柱声纹跃动。
-- **可插拔转写引擎**：
-  - **本地离线**：自动调用 `faster-whisper`（可通过环境变量 `GLIDE_WHISPER_MODEL` 指定模型名或本地目录，国内可配 `HF_ENDPOINT` 镜像）。
-  - **OpenAI 兼容接口**：配置 `GLIDE_STT_URL` 与 `GLIDE_STT_API_KEY`（兼容别名 `GLIDE_STT_KEY`，可选 `GLIDE_STT_MODEL`）即可零模型下载转写。
-- **无缝回填输入框与带屏直发 / 插话**：优先通过 DSH 官方 `inputActions.captureInsertion()` / `insertText()` 直接插入到光标处（冲突记录至审计并自动退回剪贴板）；开启 **语音带屏直发** 与 **Steer 插话模式** 后，可通过 `sessionController.prompt`（支持 `queue` / `steer` 与 1.5s 幂等防重）将语音转写与预捕获的桌面截图直接发给模型。
+点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可体验 Skydive 风格的**实时字幕交互**（默认开启 **桌面实时字幕**，AI 仅在桌面悬浮条实时出字、不发声打扰）：
+- **AI 回复桌面实时字幕（零额外 Key，兼容 DSH 全模型）**：通过 DSH 官方 `agent/assistant-stream` 事件流，将 DeepSeek 等任意模型的流式回复实时投影到屏幕底部半透明点击穿透字幕条（`CaptionBar`，支持 `WDA_EXCLUDEFROMCAPTURE` 截屏零污染），切到记事本/浏览器也能边看回答边协作，回复结束后自动淡出。
+- **三引擎实时流式语音转写（边说边出字幕）**：
+  - **本地离线实时流式（默认）**：基于 Win32 `winmm.dll` 16 kHz 录音 + `faster-whisper` 滑动窗口 + 能量 VAD，说话过程中每 ~0.85s 在桌面字幕条与输入框实时更新识别文字（可通过 `GLIDE_WHISPER_MODEL` 指定模型，国内可配 `HF_ENDPOINT` 镜像）。
+  - **阿里云百炼实时流式（国内极速）**：设置 `DASHSCOPE_API_KEY`（可选 `GLIDE_DASHSCOPE_MODEL=paraformer-realtime-v2`）自动启用 WebSocket 毫秒级流式转写。
+  - **Gemini Live 纯字幕伴随模式（静默回答）**：设置 `GLIDE_GEMINI_LIVE_KEY`（或 `GLIDE_VOICE_ENGINE=gemini-live` + `GEMINI_API_KEY`）自动接入 Gemini Live `BidiGenerateContent` WebSocket，强制 `responseModalities: ["TEXT"]`（**只出实时文字字幕，AI 不开口播报**），同时在桌面字幕条实时流式显示你说的话和 AI 的回答。
+  - **OpenAI 兼容 HTTP 回退**：也继续兼容 `GLIDE_STT_URL` + `GLIDE_STT_API_KEY`。
+- **无缝回填与带屏直发 / 插话**：支持 DSH 原生 `inputActions.insertText()` 光标插入、**语音带屏直发**与 **Steer 插话模式**（1.5s 幂等防重）。
 
 ## 环境要求
 

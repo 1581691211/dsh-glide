@@ -183,16 +183,16 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
-## Voice Input (Experimental — Offline & Cloud STT)
+## Real-Time Streaming Voice & Floating Desktop Subtitles (Silent AI Captions)
 
-> **Experimental**: Windows `winmm.dll` capture, DSH composer injection, `steer` mode, and 1.5s deduplication are implemented and unit-tested; end-to-end live transcription with local Whisper models requires downloading a model on first run (or configuring an OpenAI-compatible STT endpoint) and is marked **Experimental**.
-
-Click the **microphone** button next to the **Glide** pill in the DSH composer to try voice input:
-- **Zero-dependency Windows capture**: Pure Win32 `winmm.dll` 16 kHz mono PCM recording with live RMS audio level driving the 4-bar frosted `TaskPill` waveform.
-- **Pluggable transcription**:
-  - **Offline local**: Uses `faster-whisper` automatically (set `GLIDE_WHISPER_MODEL=small` or a local model directory; optionally set `HF_ENDPOINT` for mirror acceleration).
-  - **OpenAI-compatible API**: Set `GLIDE_STT_URL` (e.g. `https://api.openai.com/v1/audio/transcriptions`) and `GLIDE_STT_API_KEY` (alias `GLIDE_STT_KEY`, plus optional `GLIDE_STT_MODEL`) for zero-download cloud transcription.
-- **Native composer injection & direct send**: Inserts transcripts directly at the cursor via DSH's `inputActions.captureInsertion()` / `insertText()` (with conflict audit logging and clipboard fallback), or enable **Voice + Screen** / **Steer Mode** to send voice transcripts with a pre-captured desktop screenshot directly through `sessionController.prompt` (`queue` or `steer` mode) with 1.5s idempotent deduplication.
+Click the **microphone** button next to the **Glide** pill in the DSH composer for a Skydive-style **live subtitle** experience (AI replies stream as clean floating desktop captions without speaking aloud):
+- **Live Desktop AI Subtitles (Works with Any DSH Model, Zero Extra Keys)**: Subscribes to DSH's official `agent/assistant-stream` event stream and renders streaming tokens onto a click-through, `WDA_EXCLUDEFROMCAPTURE` bottom-center `CaptionBar` so you can follow answers while staying inside Notepad, Chrome, or VS Code.
+- **3 Real-Time Streaming Voice Backends**:
+  - **Local Chunked Streaming (Default)**: Win32 `winmm.dll` 16 kHz capture + `faster-whisper` rolling window & energy VAD pushes live partial captions every ~0.85s as you speak (`GLIDE_WHISPER_MODEL`, optional `HF_ENDPOINT`).
+  - **DashScope Paraformer Realtime (WebSocket)**: Set `DASHSCOPE_API_KEY` (optional `GLIDE_DASHSCOPE_MODEL=paraformer-realtime-v2`) for sub-300ms streaming WebSocket transcription.
+  - **Gemini Live Silent-Subtitle Mode (WebSocket)**: Set `GLIDE_GEMINI_LIVE_KEY` (or `GLIDE_VOICE_ENGINE=gemini-live` + `GEMINI_API_KEY`) to connect to `BidiGenerateContent` with `responseModalities: ["TEXT"]` — streams both your live spoken transcript and Gemini's silent text reply directly to the desktop `CaptionBar`.
+  - **OpenAI-Compatible HTTP Fallback**: Still supports `GLIDE_STT_URL` + `GLIDE_STT_API_KEY`.
+- **Native Composer Injection & Direct Send**: Inserts finalized transcripts via `inputActions.insertText()`, or enable **Voice + Screen** / **Steer Mode** via `sessionController.prompt` with 1.5s deduplication.
 
 ## Requirements
 

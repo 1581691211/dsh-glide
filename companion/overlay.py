@@ -8,9 +8,10 @@ import time
 
 from .capture import desktop_bounds, enable_dpi_awareness, integer, number
 from .layered import LayeredDesktop, LayeredWindow
-from .visuals import (ANNOTATION_MARGIN, env_locale, render_box_annotation, render_cursor,
-                      render_guardian, render_pill, render_text_annotation,
-                      render_window_border_edges, resolve_locale)
+from .visuals import (ANNOTATION_MARGIN, env_locale, render_box_annotation,
+                      render_caption, render_cursor, render_guardian, render_pill,
+                      render_text_annotation, render_window_border_edges,
+                      resolve_locale)
 
 
 CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.12, "normal": 0.18, "slow": 0.30}
@@ -373,6 +374,48 @@ class WindowBorder:
             win.destroy()
 
 
+class CaptionBar:
+    """Click-through bottom-center floating live subtitle bar (excluded from capture)."""
+
+    DEFAULT_HIDE_MS = 5500
+
+    def __init__(self, root, desktop):
+        self.root = root
+        self.window = LayeredWindow(desktop, click_through=True, exclude_from_capture=True)
+        self._hide_after = None
+        self._locale = None
+
+    def _cancel_hide(self):
+        if self._hide_after is not None:
+            self.root.after_cancel(self._hide_after)
+            self._hide_after = None
+
+    def update(self, text="", speaker="assistant", visible=True, partial=False,
+               auto_hide_ms=DEFAULT_HIDE_MS, locale=None):
+        self._cancel_hide()
+        if locale is not None:
+            self._locale = locale
+        if not visible or not str(text or "").strip():
+            self.window.hide()
+            return
+        image = render_caption(str(text), speaker=speaker, partial=partial, locale=self._locale)
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        x = max(8, (screen_w - image.width) // 2)
+        y = max(8, screen_h - image.height - 76)
+        self.window.present(image, x, y, topmost=True)
+        if not partial and auto_hide_ms and auto_hide_ms > 0:
+            self._hide_after = self.root.after(int(auto_hide_ms), self.hide)
+
+    def hide(self):
+        self._cancel_hide()
+        self.window.hide()
+
+    def destroy(self):
+        self._cancel_hide()
+        self.window.destroy()
+
+
 class Overlay:
     """Thread-safe facade. Tk is created and run only on the owning thread."""
 
@@ -387,6 +430,7 @@ class Overlay:
         # companion for a capture must not drop a bar on the user's screen.
         self.pill = {"text": "DSH Glide", "visible": False}
         self.pill_auto_hide = True
+        self.caption = {"text": "", "speaker": "assistant", "visible": False, "partial": False}
         self.locale = None
         self.confirmation = None
         self._confirmation_started = 0.0
@@ -413,6 +457,7 @@ class Overlay:
         self._task_pill = TaskPill(self.root, lambda: self.on_stop(), self._desktop,
                                    audio_level=self._audio_level)
         self._task_pill.update(**self.pill)
+        self._caption_bar = CaptionBar(self.root, self._desktop)
         self._prompt = None
         self._prompt_after = None
         self._gui_destroyed = False
@@ -452,6 +497,7 @@ class Overlay:
             return
         self._gui_destroyed = True
         self._remove_prompt()
+        self._caption_bar.destroy()
         self._task_pill.destroy()
         self._ghost_cursor.destroy()
         self._window_border.destroy()
@@ -607,6 +653,56 @@ class Overlay:
 
     def _update_pill(self, state, auto_hide, locale):
         self._task_pill.update(auto_hide=auto_hide, locale=locale, **state)
+
+    def set_caption(self, text=None, speaker="assistant", visible=None, partial=False,
+                    auto_hide_ms=5500, locale=None):
+        if text is not None and not isinstance(text, str):
+            raise ValueError("caption text must be a string")
+        if speaker not in ("user", "assistant"):
+            raise ValueError("speaker must be user or assistant")
+        if visible is not None and type(visible) is not bool:
+            raise ValueError("visible must be a boolean")
+        if type(partial) is not bool:
+            raise ValueError("partial must be a boolean")
+        if auto_hide_ms is not None:
+            integer(auto_hide_ms, "auto_hide_ms")
+            if auto_hide_ms < 0 or auto_hide_ms > 60000:
+                raise ValueError("auto_hide_ms must be between 0 and 60000")
+        if locale is not None and not isinstance(locale, str):
+            raise ValueError("locale must be a string")
+        with self._lock:
+            if text is not None:
+                self.caption["text"] = text
+            self.caption["speaker"] = speaker
+            self.caption["partial"] = partial
+            if visible is not None:
+                self.caption["visible"] = visible
+            elif text is not None:
+                self.caption["visible"] = bool(text.strip())
+            if locale is not None:
+                self.locale = env_locale() or resolve_locale(locale)
+            elif self.locale is not None and env_locale() is not None:
+                self.locale = env_locale()
+            state = self.caption.copy()
+            self._post(self._update_caption, state, auto_hide_ms, self.locale)
+
+    def clear_caption(self):
+        with self._lock:
+            self.caption = {"text": "", "speaker": "assistant", "visible": False, "partial": False}
+            self._post(self._hide_caption)
+
+    def _update_caption(self, state, auto_hide_ms, locale):
+        self._caption_bar.update(
+            text=state["text"],
+            speaker=state["speaker"],
+            visible=state["visible"],
+            partial=state["partial"],
+            auto_hide_ms=auto_hide_ms,
+            locale=locale,
+        )
+
+    def _hide_caption(self):
+        self._caption_bar.hide()
 
     def show_confirmation(self, request_id, x, y, callback, summary="Allow action?"):
         with self._lock:

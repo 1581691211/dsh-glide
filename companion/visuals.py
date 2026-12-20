@@ -428,6 +428,83 @@ def render_text_annotation(text, color):
     return surface.finish()
 
 
+def _wrap_caption_lines(text, size, max_width, max_lines=2, scale=2):
+    """Wrap CJK/Latin caption text cleanly, keeping the newest tail lines when streaming."""
+    cleaned = " ".join(str(text).split())
+    if not cleaned:
+        return []
+    font = _font(size, False, scale)
+    limit = max_width * scale
+    lines = []
+    current = ""
+    for ch in cleaned:
+        candidate = current + ch
+        if font.getlength(candidate) <= limit or not current:
+            current = candidate
+        else:
+            # Prefer breaking on a nearby space for Latin words.
+            split_at = current.rfind(" ")
+            if split_at > len(current) // 2 and ord(ch) < 128:
+                lines.append(current[:split_at].rstrip())
+                current = current[split_at + 1:] + ch
+            else:
+                lines.append(current.rstrip())
+                current = ch.lstrip()
+    if current.strip():
+        lines.append(current.rstrip())
+    if len(lines) <= max_lines:
+        return lines
+    tail = lines[-max_lines:]
+    if not tail[0].startswith("…"):
+        tail[0] = "…" + tail[0].lstrip()
+    return tail
+
+
+def render_caption(text, speaker="assistant", partial=False, locale=None, max_width=700):
+    """Render a sleek click-through floating live subtitle bar (Skydive-style captions)."""
+    lang = resolve_locale(locale)
+    is_user = speaker == "user"
+    accent = "#a78bfa" if is_user else "#22d3ee"
+    badge = ("你" if lang == "zh" else "You") if is_user else ("AI 字幕" if lang == "zh" else "AI Live")
+    scale = 2
+    badge_font = _font(11, True, scale)
+    badge_w = max(44, math.ceil(badge_font.getlength(badge) / scale) + 20)
+    text_area_max = max(220, int(max_width) - badge_w - 56)
+    lines = _wrap_caption_lines(text, 15, text_area_max, max_lines=2, scale=scale)
+    if not lines:
+        lines = ["…" if partial else " "]
+    line_font = _font(15, False, scale)
+    content_w = max(math.ceil(line_font.getlength(line) / scale) for line in lines)
+    width = max(240, min(int(max_width) + 20, 48 + badge_w + content_w + 18))
+    line_h = 24
+    inner_h = 36 if len(lines) == 1 else 36 + line_h
+    height = inner_h + 20
+    surface = _Surface(width, height, scale=scale)
+    _glass(surface, (10, 9, width - 10, height - 11), 16, accent)
+
+    # Speaker badge pill on the left
+    bx0, by0 = 20, 17
+    bx1, by1 = bx0 + badge_w, by0 + 22
+    badge_fill = (59, 44, 96, 235) if is_user else (18, 62, 78, 235)
+    badge_border = (167, 139, 250, 185) if is_user else (34, 211, 238, 185)
+    surface.rounded((bx0, by0, bx1, by1), 11, badge_fill, badge_border, 1)
+    if partial:
+        surface.ellipse((bx0 + 7, by0 + 8, bx0 + 13, by0 + 14), fill=accent)
+        surface.text(((bx0 + 14 + bx1) / 2, (by0 + by1) / 2), badge, 11, "#f1f5f9", True, "mm")
+    else:
+        surface.text(((bx0 + bx1) / 2, (by0 + by1) / 2), badge, 11, "#f1f5f9", True, "mm")
+
+    text_color = "#cbd5e1" if partial else "#f8fafc"
+    tx = bx1 + 12
+    if len(lines) == 1:
+        surface.text((tx, height / 2 - 1), lines[0], 15, text_color, False, "lm")
+    else:
+        top_y = 26
+        for idx, line in enumerate(lines):
+            surface.text((tx, top_y + idx * line_h), line, 15, text_color, False, "lm")
+    return surface.finish()
+
+
 def render_window_border_edges(width, height, color="#facc15", thickness=10):
     """Render 4 lightweight, inward-glowing border strips for a target window.
 

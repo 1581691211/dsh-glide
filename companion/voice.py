@@ -1,10 +1,12 @@
-"""Win32 microphone capture and optional speech-to-text backends."""
+"""Win32 microphone capture and real-time streaming speech-to-text backends."""
 
+import base64
 import ctypes
 import io
 import json
 import math
 import os
+import queue
 import struct
 import threading
 import time
@@ -20,6 +22,9 @@ SAMPLE_WIDTH = 2
 CHANNELS = 1
 BUFFER_SIZE = SAMPLE_RATE * SAMPLE_WIDTH // 10  # 100 ms of PCM
 WHDR_DONE = 0x00000001
+STREAM_MIN_PCM_BYTES = SAMPLE_RATE * SAMPLE_WIDTH * 6 // 10  # 600 ms
+STREAM_POLL_INTERVAL_S = 0.85
+SPEECH_RMS_THRESHOLD = 0.012
 
 
 def pcm_to_wav(pcm):
@@ -103,10 +108,12 @@ class WaveInRecorder:
     start/stop/cancel are serialized by the owning VoiceEngine.
     """
 
-    def __init__(self, *, dry_run=False, on_level=None):
+    def __init__(self, *, dry_run=False, on_level=None, on_pcm=None):
         self.dry_run = dry_run
         self.on_level = on_level
+        self.on_pcm = on_pcm
         self._level_lock = threading.Lock()
+        self._chunks_lock = threading.Lock()
         self._level = 0.0
         self._started = None
         self._handle = wintypes.HANDLE()
@@ -116,6 +123,11 @@ class WaveInRecorder:
         self._halt = threading.Event()
         self._worker = None
         self._error = None
+
+    def snapshot_pcm(self):
+        """Return a thread-safe copy of PCM bytes captured so far for live streaming."""
+        with self._chunks_lock:
+            return b"".join(self._chunks)
 
     @property
     def level(self):
@@ -136,7 +148,8 @@ class WaveInRecorder:
     def start(self):
         if self._started is not None or self._handle:
             raise VoiceBusy("microphone is already recording or awaiting cleanup")
-        self._chunks.clear()
+        with self._chunks_lock:
+            self._chunks.clear()
         self._error = None
         self._halt.clear()
         self._set_level(0.0)
@@ -174,9 +187,15 @@ class WaveInRecorder:
             count = min(header.recorded, header.length)
             pcm = ctypes.string_at(header.data, count - count % SAMPLE_WIDTH)
             if pcm:
-                self._chunks.append(pcm)
+                with self._chunks_lock:
+                    self._chunks.append(pcm)
                 if requeue:
                     self._set_level(pcm_rms(pcm))
+                    if self.on_pcm is not None:
+                        try:
+                            self.on_pcm(pcm)
+                        except Exception:
+                            pass
             if requeue:
                 self._enqueue(header)
                 if self._halt.is_set():
@@ -222,10 +241,12 @@ class WaveInRecorder:
                 if self.dry_run:
                     frames = round((time.monotonic() - self._started) * SAMPLE_RATE)
                     return pcm_to_wav(b"\0" * frames * SAMPLE_WIDTH)
-                return pcm_to_wav(b"".join(self._chunks))
+                with self._chunks_lock:
+                    return pcm_to_wav(b"".join(self._chunks))
         finally:
             self._started = None
-            self._chunks.clear()
+            with self._chunks_lock:
+                self._chunks.clear()
             self._set_level(0.0)
 
     def stop(self):
@@ -237,12 +258,257 @@ class WaveInRecorder:
         self._finish(keep_audio=False)
 
 
+class _DashScopeRealtimeSession:
+    """Real-time streaming STT over Aliyun DashScope Paraformer WebSocket."""
+
+    WS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
+
+    def __init__(self, api_key, language=None, model=None, on_partial=None):
+        self.api_key = api_key
+        self.language = language
+        self.model = model or os.environ.get("GLIDE_DASHSCOPE_MODEL", "paraformer-realtime-v2")
+        self.on_partial = on_partial
+        self._pcm_queue = queue.Queue(maxsize=256)
+        self._stop_event = threading.Event()
+        self._done_event = threading.Event()
+        self._task_id = uuid.uuid4().hex
+        self._committed = []
+        self._current = ""
+        self._error = None
+        self._thread = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="glide-dashscope-ws", daemon=True)
+        self._thread.start()
+
+    def push_pcm(self, pcm):
+        if not self._stop_event.is_set() and pcm:
+            try:
+                self._pcm_queue.put_nowait(pcm)
+            except queue.Full:
+                pass
+
+    def _emit_partial(self, final=False):
+        text = "".join(self._committed + ([self._current] if self._current else [])).strip()
+        if text and self.on_partial is not None:
+            try:
+                self.on_partial(text, "user", final)
+            except Exception:
+                pass
+        return text
+
+    def _run(self):
+        try:
+            from websockets.sync.client import connect
+        except Exception as exc:
+            self._error = RuntimeError(f"websockets package is unavailable: {exc}")
+            self._done_event.set()
+            return
+        headers = {"Authorization": f"bearer {self.api_key}"}
+        params = {"format": "pcm", "sample_rate": SAMPLE_RATE}
+        if self.language:
+            params["language_hints"] = [self.language]
+        start_msg = {
+            "header": {"action": "run-task", "task_id": self._task_id, "streaming": "duplex"},
+            "payload": {"task_group": "audio", "task": "asr", "function": "recognition",
+                        "model": self.model, "parameters": params, "input": {}},
+        }
+        finish_msg = {
+            "header": {"action": "finish-task", "task_id": self._task_id, "streaming": "duplex"},
+            "payload": {"input": {}},
+        }
+        try:
+            with connect(self.WS_URL, additional_headers=headers, open_timeout=10) as ws:
+                ws.send(json.dumps(start_msg))
+
+                def reader():
+                    try:
+                        for raw in ws:
+                            if not isinstance(raw, str):
+                                continue
+                            msg = json.loads(raw)
+                            event = msg.get("header", {}).get("event")
+                            if event == "result-generated":
+                                sentence = msg.get("payload", {}).get("output", {}).get("sentence") or {}
+                                text = str(sentence.get("text") or "").strip()
+                                if sentence.get("sentence_end"):
+                                    if text:
+                                        self._committed.append(text)
+                                    self._current = ""
+                                    self._emit_partial(final=False)
+                                elif text:
+                                    self._current = text
+                                    self._emit_partial(final=False)
+                            elif event in ("task-finished", "task-failed"):
+                                if event == "task-failed":
+                                    self._error = RuntimeError(msg.get("header", {}).get("error_message") or "DashScope ASR failed")
+                                break
+                    except Exception as exc:
+                        if not self._stop_event.is_set():
+                            self._error = exc
+                    finally:
+                        self._done_event.set()
+
+                recv_thread = threading.Thread(target=reader, name="glide-dashscope-rx", daemon=True)
+                recv_thread.start()
+                while not self._stop_event.is_set():
+                    try:
+                        chunk = self._pcm_queue.get(timeout=0.05)
+                        ws.send(chunk)
+                    except queue.Empty:
+                        continue
+                while True:
+                    try:
+                        ws.send(self._pcm_queue.get_nowait())
+                    except queue.Empty:
+                        break
+                ws.send(json.dumps(finish_msg))
+                recv_thread.join(timeout=6)
+        except Exception as exc:
+            self._error = exc
+        finally:
+            self._done_event.set()
+
+    def finish(self, timeout=8.0):
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+        if self._error is not None:
+            raise RuntimeError(f"DashScope realtime STT failed: {self._error}") from self._error
+        return self._emit_partial(final=True)
+
+    def cancel(self):
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+
+
+class _GeminiLiveSubtitleSession:
+    """Real-time Gemini Live WebSocket session in pure silent subtitle mode (TEXT only)."""
+
+    WS_TEMPLATE = (
+        "wss://generativelanguage.googleapis.com/ws/"
+        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={key}"
+    )
+
+    def __init__(self, api_key, language=None, model=None, on_partial=None):
+        self.api_key = api_key
+        self.language = language
+        self.model = model or os.environ.get("GLIDE_GEMINI_LIVE_MODEL", "models/gemini-2.0-flash-exp")
+        self.on_partial = on_partial
+        self._pcm_queue = queue.Queue(maxsize=256)
+        self._stop_event = threading.Event()
+        self._turn_done = threading.Event()
+        self._user_parts = []
+        self._assistant_parts = []
+        self._error = None
+        self._thread = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="glide-gemini-live", daemon=True)
+        self._thread.start()
+
+    def push_pcm(self, pcm):
+        if not self._stop_event.is_set() and pcm:
+            try:
+                self._pcm_queue.put_nowait(pcm)
+            except queue.Full:
+                pass
+
+    def _run(self):
+        try:
+            from websockets.sync.client import connect
+        except Exception as exc:
+            self._error = RuntimeError(f"websockets package is unavailable: {exc}")
+            self._turn_done.set()
+            return
+        setup = {
+            "setup": {
+                "model": self.model,
+                "generationConfig": {"responseModalities": ["TEXT"]},
+                "inputAudioTranscription": {},
+            }
+        }
+        if self.language:
+            setup["setup"]["systemInstruction"] = {
+                "parts": [{"text": f"Respond concisely as live desktop subtitles in {self.language}. No markdown."}]
+            }
+        url = self.WS_TEMPLATE.format(key=self.api_key)
+        try:
+            with connect(url, open_timeout=10) as ws:
+                ws.send(json.dumps(setup))
+
+                def reader():
+                    try:
+                        for raw in ws:
+                            msg = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+                            sc = msg.get("serverContent") or {}
+                            inp = sc.get("inputTranscription") or {}
+                            if isinstance(inp.get("text"), str) and inp["text"]:
+                                self._user_parts.append(inp["text"])
+                                if self.on_partial is not None:
+                                    self.on_partial("".join(self._user_parts).strip(), "user", False)
+                            turn = sc.get("modelTurn") or {}
+                            for part in turn.get("parts") or []:
+                                if isinstance(part.get("text"), str) and part["text"]:
+                                    self._assistant_parts.append(part["text"])
+                                    if self.on_partial is not None:
+                                        self.on_partial("".join(self._assistant_parts).strip(), "assistant", False)
+                            if sc.get("turnComplete"):
+                                if self._assistant_parts and self.on_partial is not None:
+                                    self.on_partial("".join(self._assistant_parts).strip(), "assistant", True)
+                                self._turn_done.set()
+                                if self._stop_event.is_set():
+                                    break
+                    except Exception as exc:
+                        if not self._stop_event.is_set():
+                            self._error = exc
+                    finally:
+                        self._turn_done.set()
+
+                recv_thread = threading.Thread(target=reader, name="glide-gemini-live-rx", daemon=True)
+                recv_thread.start()
+                while not self._stop_event.is_set():
+                    try:
+                        chunk = self._pcm_queue.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    ws.send(json.dumps({
+                        "realtimeInput": {
+                            "mediaChunks": [{
+                                "mimeType": f"audio/pcm;rate={SAMPLE_RATE}",
+                                "data": base64.b64encode(chunk).decode("ascii"),
+                            }]
+                        }
+                    }))
+                ws.send(json.dumps({"realtimeInput": {"audioStreamEnd": True}}))
+                recv_thread.join(timeout=8)
+        except Exception as exc:
+            self._error = exc
+        finally:
+            self._turn_done.set()
+
+    def finish(self, timeout=10.0):
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+        if self._error is not None:
+            raise RuntimeError(f"Gemini Live subtitle session failed: {self._error}") from self._error
+        return "".join(self._user_parts).strip(), "".join(self._assistant_parts).strip()
+
+    def cancel(self):
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+
+
 class VoiceEngine:
-    """One recording/transcription at a time, with an injectable WAV recorder.
+    """One recording/transcription at a time, with real-time streaming & live subtitles.
 
     Recorders implement start(), stop() -> WAV bytes, cancel(), and level.
-    cancel() on a recorder must also be safe when there is no active recording.
-    Transcribers accept (wav_bytes, language) and return a text string.
+    Optional recorder.snapshot_pcm() and recorder.on_pcm enable live partial
+    transcription during recording (local faster-whisper chunked streaming,
+    DashScope Paraformer Realtime, or Gemini Live silent text-only subtitles).
     """
 
     def __init__(self, *, dry_run=False, recorder=None, transcriber=None):
@@ -254,11 +520,26 @@ class VoiceEngine:
         self._language = None
         self._cancelled = False
         self._model = None
+        self._partial_text = ""
+        self._assistant_text = ""
+        self._on_partial = None
+        self._stream_halt = threading.Event()
+        self._stream_thread = None
+        self._ws_session = None
+        self._prev_on_pcm = getattr(self._recorder, "on_pcm", None)
         self._url = os.environ.get("GLIDE_STT_URL")
+        self._dashscope_key = os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("GLIDE_DASHSCOPE_KEY")
+        self._gemini_live_key = os.environ.get("GLIDE_GEMINI_LIVE_KEY") or (
+            os.environ.get("GEMINI_API_KEY") if os.environ.get("GLIDE_VOICE_ENGINE") == "gemini-live" else None
+        )
         if transcriber is not None:
             self.engine, self._transcriber = "injected", transcriber
         elif dry_run:
             self.engine, self._transcriber = "dry-run", lambda wav, language: "[dry-run voice transcript]"
+        elif self._gemini_live_key:
+            self.engine, self._transcriber = "gemini-live", None
+        elif self._dashscope_key:
+            self.engine, self._transcriber = "dashscope-realtime", None
         elif self._url:
             self.engine, self._transcriber = "http", self._transcribe_http
         else:
@@ -270,18 +551,94 @@ class VoiceEngine:
         # to wait for device shutdown or transcription to render a frame.
         return self._recorder.level
 
-    def start(self, language=None, *, on_started=None):
+    def _emit_partial(self, text, speaker="user", final=False):
+        with self._lock:
+            if speaker == "assistant":
+                self._assistant_text = text
+            else:
+                self._partial_text = text
+            callback = self._on_partial
+        if callback is not None and text:
+            try:
+                callback(text, speaker, final)
+            except Exception:
+                pass
+
+    def _local_stream_loop(self, language):
+        last_len = 0
+        while not self._stream_halt.wait(STREAM_POLL_INTERVAL_S):
+            if self._cancelled or self._state != "recording":
+                return
+            snapshot_fn = getattr(self._recorder, "snapshot_pcm", None)
+            if not callable(snapshot_fn):
+                return
+            pcm = snapshot_fn()
+            if len(pcm) < STREAM_MIN_PCM_BYTES or len(pcm) <= last_len:
+                continue
+            # Skip silent stretches to save CPU.
+            tail = pcm[last_len:]
+            if pcm_rms(tail) < SPEECH_RMS_THRESHOLD and last_len > 0:
+                continue
+            last_len = len(pcm)
+            try:
+                partial = self._transcribe_local(pcm_to_wav(pcm), language)
+            except Exception:
+                return
+            if partial and not self._cancelled and self._state == "recording":
+                self._emit_partial(partial, "user", False)
+
+    def start(self, language=None, *, on_started=None, on_partial=None):
         with self._lock:
             if self._state != "idle":
                 raise VoiceBusy("voice recording or transcription is already in progress")
             if language is not None and (not isinstance(language, str) or not language.strip()):
                 raise ValueError("language must be a nonempty string")
-            self._recorder.start()
+            self._partial_text = ""
+            self._assistant_text = ""
+            self._on_partial = on_partial
+            self._stream_halt.clear()
+            self._ws_session = None
+
+            if self.engine == "dashscope-realtime":
+                ws_session = _DashScopeRealtimeSession(
+                    self._dashscope_key, language=language, on_partial=self._emit_partial
+                )
+                ws_session.start()
+                self._ws_session = ws_session
+                if hasattr(self._recorder, "on_pcm"):
+                    self._recorder.on_pcm = ws_session.push_pcm
+            elif self.engine == "gemini-live":
+                ws_session = _GeminiLiveSubtitleSession(
+                    self._gemini_live_key, language=language, on_partial=self._emit_partial
+                )
+                ws_session.start()
+                self._ws_session = ws_session
+                if hasattr(self._recorder, "on_pcm"):
+                    self._recorder.on_pcm = ws_session.push_pcm
+
+            try:
+                self._recorder.start()
+            except Exception:
+                if self._ws_session is not None:
+                    self._ws_session.cancel()
+                    self._ws_session = None
+                if hasattr(self._recorder, "on_pcm"):
+                    self._recorder.on_pcm = self._prev_on_pcm
+                raise
+
             self._language = language
             self._started = time.monotonic()
             self._duration_ms = 0
             self._cancelled = False
             self._state = "recording"
+
+            if self.engine == "faster-whisper" and callable(getattr(self._recorder, "snapshot_pcm", None)):
+                self._stream_thread = threading.Thread(
+                    target=self._local_stream_loop, args=(language,),
+                    name="glide-voice-stream", daemon=True,
+                )
+                self._stream_thread.start()
+
             if on_started is not None:
                 try:
                     on_started()
@@ -294,6 +651,11 @@ class VoiceEngine:
             if self._state != "recording":
                 raise VoiceIdle("voice is not recording")
             self._state = "transcribing"
+            self._stream_halt.set()
+            stream_thread = self._stream_thread
+            self._stream_thread = None
+            ws_session = self._ws_session
+            self._ws_session = None
             try:
                 if on_transcribing is not None:
                     on_transcribing()
@@ -303,15 +665,32 @@ class VoiceEngine:
             except Exception:
                 try:
                     self._recorder.cancel()
+                    if ws_session is not None:
+                        ws_session.cancel()
                 finally:
+                    if hasattr(self._recorder, "on_pcm"):
+                        self._recorder.on_pcm = self._prev_on_pcm
                     self._state = "idle"
                     if on_finished is not None:
                         on_finished()
                 raise
+            finally:
+                if hasattr(self._recorder, "on_pcm"):
+                    self._recorder.on_pcm = self._prev_on_pcm
+
+        if stream_thread is not None and stream_thread.is_alive():
+            stream_thread.join(timeout=2.0)
 
         # A slow backend must not prevent status queries or emergency stops.
+        assistant_text = ""
         try:
-            text = self._transcriber(wav, self._language)
+            if ws_session is not None:
+                if isinstance(ws_session, _GeminiLiveSubtitleSession):
+                    text, assistant_text = ws_session.finish()
+                else:
+                    text = ws_session.finish()
+            else:
+                text = self._transcriber(wav, self._language)
             if not isinstance(text, str):
                 raise RuntimeError("speech-to-text backend must return text")
         finally:
@@ -322,11 +701,19 @@ class VoiceEngine:
                 if on_finished is not None:
                     on_finished()
                 result = {"duration_ms": self._duration_ms, "engine": self.engine}
-        return {"text": text, **result}
+        payload = {"text": text, **result}
+        if assistant_text:
+            payload["assistant_text"] = assistant_text
+        return payload
 
     def cancel(self):
         with self._lock:
             self._duration_ms = 0
+            self._stream_halt.set()
+            ws_session = self._ws_session
+            self._ws_session = None
+            if hasattr(self._recorder, "on_pcm"):
+                self._recorder.on_pcm = self._prev_on_pcm
             if self._state == "transcribing":
                 self._cancelled = True
             else:
@@ -334,13 +721,22 @@ class VoiceEngine:
                     self._recorder.cancel()
                 finally:
                     self._state = "idle"
+        if ws_session is not None:
+            ws_session.cancel()
 
     def status(self):
         with self._lock:
             recording = self._state == "recording"
             duration = round((time.monotonic() - self._started) * 1000) if recording else self._duration_ms
-            return {"recording": recording, "level": self.level if recording else 0.0,
-                    "engine": self.engine, "duration_ms": duration}
+            return {
+                "recording": recording,
+                "level": self.level if recording else 0.0,
+                "engine": self.engine,
+                "streaming": self.engine in ("faster-whisper", "dashscope-realtime", "gemini-live"),
+                "partial_text": self._partial_text if recording else "",
+                "assistant_text": self._assistant_text if recording else "",
+                "duration_ms": duration,
+            }
 
     def _transcribe_http(self, wav, language):
         boundary = uuid.uuid4().hex

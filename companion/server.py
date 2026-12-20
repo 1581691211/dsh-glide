@@ -862,6 +862,7 @@ class CompanionServer(ThreadingHTTPServer):
         finally:
             self.overlay.clear()
             self.overlay.clear_target_window()
+            self.overlay.clear_caption()
             self.overlay.hide_cursor()
             self.overlay.set_pill(pill, True, True)
 
@@ -869,8 +870,16 @@ class CompanionServer(ThreadingHTTPServer):
         with self._stop_lock:
             if self._stopped.is_set():
                 raise VoiceBusy("companion is stopped")
-            self.voice.start(language=language,
-                             on_started=lambda: self.overlay.set_pill("Listening...", True, False))
+            def on_partial(text, speaker="user", final=False):
+                self.overlay.set_caption(
+                    text=text, speaker=speaker, visible=True, partial=not final,
+                    auto_hide_ms=0 if not final else 5500,
+                )
+            self.voice.start(
+                language=language,
+                on_started=lambda: self.overlay.set_pill("Listening...", True, False),
+                on_partial=on_partial,
+            )
         return {"ok": True, "recording": True}
 
     def voice_stop(self):
@@ -878,6 +887,18 @@ class CompanionServer(ThreadingHTTPServer):
             on_transcribing=lambda: self.overlay.set_pill("Transcribing...", True, False),
             on_finished=lambda: self.overlay.set_pill(visible=False),
         )
+        if result.get("assistant_text"):
+            self.overlay.set_caption(
+                text=result["assistant_text"], speaker="assistant",
+                visible=True, partial=False, auto_hide_ms=5500,
+            )
+        elif result.get("text"):
+            self.overlay.set_caption(
+                text=result["text"], speaker="user",
+                visible=True, partial=False, auto_hide_ms=2600,
+            )
+        else:
+            self.overlay.clear_caption()
         return {"ok": True, **result}
 
     def clear_trust(self, session=None):
@@ -1094,6 +1115,14 @@ class CompanionHandler(BaseHTTPRequestHandler):
             if server._stopped.is_set():
                 return 200, {"ok": False, "decision": "stopped"}
             server.annotate(**body)
+            return 200, {"ok": True}
+        if self.path == "/caption":
+            if body.get("visible") is False:
+                server.overlay.clear_caption()
+                return 200, {"ok": True}
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
+            server.overlay.set_caption(**body)
             return 200, {"ok": True}
         if self.path == "/cursor/move":
             if server._stopped.is_set():

@@ -345,6 +345,46 @@ class VoiceHTTPTests(unittest.TestCase):
         self.assertFalse(self.server.overlay.pill["visible"])
         self.assertEqual(self.post("/voice/start")[0], 200)
 
+    def test_local_streaming_emits_live_partial_captions_and_status(self):
+        loud_pcm = PCM * 3000  # > 600ms of non-silent PCM
+
+        class StreamingRecorder(FakeRecorder):
+            def snapshot_pcm(self):
+                return loud_pcm if self.recording else b""
+
+        model = Mock()
+        model.transcribe.return_value = ([SimpleNamespace(text="打开记事本")], None)
+        partials = []
+        partial_seen = threading.Event()
+
+        def on_partial(text, speaker, final):
+            partials.append((text, speaker, final))
+            partial_seen.set()
+
+        with patch.dict(os.environ, {"GLIDE_STT_URL": "", "DASHSCOPE_API_KEY": "", "GLIDE_GEMINI_LIVE_KEY": ""}, clear=False), \
+                patch("companion.voice.STREAM_POLL_INTERVAL_S", 0.03), \
+                patch.dict("sys.modules", {"faster_whisper": SimpleNamespace(WhisperModel=Mock(return_value=model))}):
+            engine = VoiceEngine(recorder=StreamingRecorder())
+            self.assertEqual(engine.engine, "faster-whisper")
+            self.assertTrue(engine.status()["streaming"])
+            engine.start("zh", on_partial=on_partial)
+            self.assertTrue(partial_seen.wait(2.0), "expected live partial caption during recording")
+            st = engine.status()
+            self.assertEqual(st["partial_text"], "打开记事本")
+            self.assertEqual(partials[0], ("打开记事本", "user", False))
+            result = engine.stop()
+            self.assertEqual(result["text"], "打开记事本")
+
+    def test_cloud_streaming_engine_selection_dashscope_and_gemini_live(self):
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-test", "GLIDE_GEMINI_LIVE_KEY": ""}, clear=False):
+            eng = VoiceEngine(recorder=FakeRecorder())
+            self.assertEqual(eng.engine, "dashscope-realtime")
+            self.assertTrue(eng.status()["streaming"])
+        with patch.dict(os.environ, {"GLIDE_GEMINI_LIVE_KEY": "gm-test", "DASHSCOPE_API_KEY": "sk-test"}, clear=False):
+            eng2 = VoiceEngine(recorder=FakeRecorder())
+            self.assertEqual(eng2.engine, "gemini-live")
+            self.assertTrue(eng2.status()["streaming"])
+
 
 class ListeningVisualTests(unittest.TestCase):
     def test_audio_level_changes_listening_bars_without_moving_stop(self):

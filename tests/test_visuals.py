@@ -13,6 +13,7 @@ from companion.visuals import (
     localize_action_summary,
     localize_pill_text,
     render_box_annotation,
+    render_caption,
     render_cursor,
     render_guardian,
     render_pill,
@@ -192,6 +193,26 @@ class OverlayLocalizationTests(unittest.TestCase):
             self.assertEqual(overlay.locale, "en")
         with self.assertRaises(ValueError):
             overlay.set_pill("Working", locale=123)
+
+    def test_caption_renders_user_and_assistant_bilingual_and_clears_on_stop(self):
+        img_user = render_caption("正在打开记事本并粘贴内容", speaker="user", partial=True, locale="zh")
+        img_ai = render_caption("Done! Pasted the summary into Notepad cleanly.", speaker="assistant", partial=False, locale="en")
+        img_long = render_caption("这是一段非常长的实时流式字幕文本，" * 12, speaker="assistant", partial=True, locale="zh")
+        self.assertTrue(_has_alpha_variance(img_user))
+        self.assertTrue(_has_alpha_variance(img_ai))
+        self.assertTrue(_has_alpha_variance(img_long))
+        self.assertGreater(img_long.height, img_user.height)
+
+        server = CompanionServer(host="127.0.0.1", port=0, headless=True, dry_run=True)
+        try:
+            server.overlay.set_caption(text="AI 正在思考", speaker="assistant", visible=True, partial=True)
+            self.assertTrue(server.overlay.caption["visible"])
+            self.assertEqual(server.overlay.caption["text"], "AI 正在思考")
+            server.stop_actions("double_esc")
+            self.assertFalse(server.overlay.caption["visible"])
+            self.assertEqual(server.overlay.caption["text"], "")
+        finally:
+            server.server_close()
 
 
 if __name__ == "__main__":
