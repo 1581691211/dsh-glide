@@ -258,7 +258,10 @@ class OverlayLocalizationTests(unittest.TestCase):
         calls = []
 
         class StrictFakeWindow:
+            last_kwargs = {}
+
             def __init__(self, *args, **kwargs):
+                StrictFakeWindow.last_kwargs = dict(kwargs)
                 self.visible = False
 
             def present(self, *args, **kwargs):
@@ -302,9 +305,27 @@ class OverlayLocalizationTests(unittest.TestCase):
             prompt = ChoicePrompt(FakeRoot(), desktop=object(), question="保存到哪里？",
                                   options=["桌面", "文档"], progress=lambda: 0.8,
                                   on_select=lambda idx: None, locale="zh")
+            self.assertTrue(StrictFakeWindow.last_kwargs.get("require_local_input"))
             self.assertTrue(any(c[0] == "present" for c in calls))
             self.assertTrue(any(c[0] == "raise_top" for c in calls))
             prompt.destroy()
+
+    def test_v0412_forged_ask_respond_is_rejected_without_test_approval(self):
+        import threading
+        from test_companion import request
+
+        server = CompanionServer(host="127.0.0.1", port=0, headless=True, dry_run=True, allow_test_approval=False)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Production default allow_test_approval=False rejects forged HTTP /ask/respond.
+            status, body = request(server.port, "/ask/respond", {"index": 0}, server.token)
+            self.assertEqual(status, 403)
+            self.assertIn("local input", body["error"])
+        finally:
+            server.request_shutdown()
+            thread.join(timeout=5)
+            server.server_close()
 
 
 if __name__ == "__main__":

@@ -612,3 +612,37 @@ test('agent/assistant-stream is voice-turn gated and voice/config persists maske
   // Verify glide_ask tool is registered.
   assert(host.tools.has('glide_ask'))
 })
+
+test('v0.4.12 adversarial hardening: unsafe voice URL rejected and emergency stop aborts in-flight voice prompt', async t => {
+  const host = mockContext()
+  t.after(() => host.dispose())
+  let observedSignal = null
+  let releasePrompt = null
+  host.ctx.sessionController = {
+    prompt(req, signal) {
+      observedSignal = signal
+      signal.throwIfAborted()
+      return new Promise((resolve, reject) => {
+        releasePrompt = resolve
+        signal.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), { once: true })
+      })
+    },
+  }
+  apply(host.ctx, { enabled: true, prefsPath: null, companion })
+
+  // Remote non-https STT URL must be rejected upfront.
+  const badUrl = await host.route('voice/config', { id: 'adv-s', body: { engine: 'http', url: 'http://evil.example/v1/stt' } })
+  assert.equal(badUrl.status, 400)
+  assert.equal(badUrl.ok, false)
+
+  // Start & stop voice with autoSend; abort while sessionController.prompt is in-flight.
+  assert.equal((await host.route('voice/start', { id: 'adv-s', body: { language: 'zh' } })).ok, true)
+  const pendingStop = host.route('voice/stop', { id: 'adv-s', body: { autoSend: true, includeScreen: false } })
+  for (let i = 0; i < 40 && !observedSignal; i++) await delay(20)
+  assert(observedSignal && !observedSignal.aborted)
+  await host.route('stop', { id: 'adv-s' })
+  assert.equal(observedSignal.aborted, true)
+  const stopRes = await pendingStop
+  assert.equal(stopRes.sent, false)
+  if (releasePrompt) releasePrompt({ accepted: true })
+})

@@ -432,6 +432,7 @@ class ChoicePrompt:
             desktop,
             on_click=self._handle_click,
             on_key=self._handle_key,
+            require_local_input=True,
             exclude_from_capture=True,
         )
         try:

@@ -10,11 +10,37 @@ import queue
 import struct
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 import wave
 from collections import deque
 from ctypes import wintypes
+
+
+ALLOWED_HF_ENDPOINTS = frozenset({"https://huggingface.co", "https://hf-mirror.com"})
+
+
+def _validate_stt_url(raw):
+    value = raw.strip()
+    if not value:
+        return ""
+    parsed = urllib.parse.urlparse(value)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and host:
+        return value
+    if parsed.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return value
+    raise ValueError("STT url must use https:// (or http://127.0.0.1 / localhost)")
+
+
+def _validate_hf_endpoint(raw):
+    value = raw.strip().rstrip("/")
+    if not value:
+        return ""
+    if value not in ALLOWED_HF_ENDPOINTS:
+        raise ValueError(f"hf_endpoint must be one of {', '.join(sorted(ALLOWED_HF_ENDPOINTS))}")
+    return value
 
 
 SAMPLE_RATE = 16000
@@ -622,7 +648,7 @@ class VoiceEngine:
             if api_key is not None:
                 self._cfg_api_key = api_key.strip()
             if url is not None:
-                self._cfg_url = url.strip()
+                self._cfg_url = _validate_stt_url(url)
             if model is not None:
                 next_model = model.strip()
                 if next_model != self._cfg_model:
@@ -630,7 +656,7 @@ class VoiceEngine:
                     self._model_name = None
                 self._cfg_model = next_model
             if hf_endpoint is not None:
-                self._cfg_hf_endpoint = hf_endpoint.strip()
+                self._cfg_hf_endpoint = _validate_hf_endpoint(hf_endpoint)
                 if self._cfg_hf_endpoint:
                     os.environ["HF_ENDPOINT"] = self._cfg_hf_endpoint
             self._last_error = None
@@ -726,7 +752,7 @@ class VoiceEngine:
                 continue
             if (now - last_partial_at) < STREAM_POLL_INTERVAL_S:
                 continue
-            if tail_rms < SPEECH_RMS_THRESHOLD and last_len > 0:
+            if not speech_started or tail_rms < SPEECH_RMS_THRESHOLD:
                 continue
             last_len = len(pcm)
             last_partial_at = now

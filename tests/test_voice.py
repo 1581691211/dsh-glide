@@ -453,6 +453,36 @@ class VoiceHTTPTests(unittest.TestCase):
             self.assertTrue(st_after["recording"])
             engine.cancel()
 
+    def test_v0412_voice_config_rejects_unsafe_urls_and_silence_never_commits(self):
+        # Reject remote plaintext HTTP URL and untrusted HF mirror.
+        self.assertEqual(self.post("/voice/config", {"engine": "http", "url": "http://evil.example/stt"})[0], 400)
+        self.assertEqual(self.post("/voice/config", {"hf_endpoint": "https://evil-mirror.example"})[0], 400)
+        # Accept HTTPS, loopback HTTP, and allowlisted HF mirror.
+        self.assertEqual(self.post("/voice/config", {"engine": "http", "url": "https://api.openai.com/v1/audio/transcriptions"})[0], 200)
+        self.assertEqual(self.post("/voice/config", {"engine": "http", "url": "http://127.0.0.1:8080/stt"})[0], 200)
+        self.assertEqual(self.post("/voice/config", {"engine": "faster-whisper", "hf_endpoint": "https://hf-mirror.com"})[0], 200)
+
+        # Pure silence in continuous VAD mode must NEVER commit a phantom utterance.
+        silent_pcm = b"\x00\x00" * 16000
+
+        class SilentRecorder(FakeRecorder):
+            def snapshot_pcm(self):
+                return silent_pcm if self.recording else b""
+
+        rec = SilentRecorder()
+        rec.level = 0.0
+        model = Mock()
+        with patch.dict(os.environ, {"GLIDE_STT_URL": "", "DASHSCOPE_API_KEY": "", "GLIDE_GEMINI_LIVE_KEY": ""}, clear=False), \
+                patch("companion.voice.VAD_CHECK_INTERVAL_S", 0.02), \
+                patch("companion.voice.SILENCE_COMMIT_S", 0.04), \
+                patch.dict("sys.modules", {"faster_whisper": SimpleNamespace(WhisperModel=Mock(return_value=model))}):
+            engine = VoiceEngine(recorder=rec)
+            engine.start("zh", continuous=True)
+            threading.Event().wait(0.12)
+            self.assertEqual(engine.status()["utterances"], [])
+            model.transcribe.assert_not_called()
+            engine.cancel()
+
 
 class ListeningVisualTests(unittest.TestCase):
     def test_audio_level_changes_listening_bars_without_moving_stop(self):

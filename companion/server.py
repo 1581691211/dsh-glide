@@ -1141,6 +1141,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
                 timeout=body.get("timeout", 45),
             )
         if self.path == "/ask/respond":
+            if not server.allow_test_approval:
+                return 403, {"ok": False, "error": "clarification response requires local input"}
             idx = body.get("index")
             if idx is not None and type(idx) is not int:
                 raise ValueError("index must be an integer or null")
