@@ -403,7 +403,8 @@ class CaptionBar:
         screen_h = self.root.winfo_screenheight()
         x = max(8, (screen_w - image.width) // 2)
         y = max(8, screen_h - image.height - 76)
-        self.window.present(image, x, y, topmost=True)
+        self.window.present(image, x, y)
+        self.window.raise_top()
         if not partial and auto_hide_ms and auto_hide_ms > 0:
             self._hide_after = self.root.after(int(auto_hide_ms), self.hide)
 
@@ -466,7 +467,8 @@ class ChoicePrompt:
         screen_h = self.root.winfo_screenheight()
         x = max(8, (screen_w - image.width) // 2)
         y = max(8, screen_h - image.height - 76)
-        self.window.present(image, x, y, hits, topmost=True)
+        self.window.present(image, x, y, hits)
+        self.window.raise_top()
         self._frame = self.root.after(60, self._tick)
 
     def _finish(self, index):

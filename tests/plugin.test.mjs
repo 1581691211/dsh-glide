@@ -383,6 +383,10 @@ test('glide_control observeAfter attaches DisplayFrameFence screenshot in one tu
   assert.equal(prompted.length, 1)
   assert.equal(prompted[0].content.length, 2)
   assert.equal(prompted[0].content[1].type, 'image')
+  assert.equal(prompted[0].content[1].mediaType, 'image/jpeg')
+  assert.equal(typeof prompted[0].content[1].data, 'string')
+  assert(prompted[0].content[1].data.length > 0)
+  assert.equal(prompted[0].content[1].attachment, undefined)
 })
 
 test('glide_observe returns structured observation_id & UIA metadata and glide_control rejects stale expectedObservation', async t => {

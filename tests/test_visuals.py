@@ -249,6 +249,63 @@ class OverlayLocalizationTests(unittest.TestCase):
         finally:
             server.server_close()
 
+    def test_caption_bar_and_choice_prompt_match_real_layered_window_signature(self):
+        import inspect
+        from companion.layered import LayeredWindow
+        from companion.overlay import CaptionBar, ChoicePrompt
+
+        present_sig = inspect.signature(LayeredWindow.present)
+        calls = []
+
+        class StrictFakeWindow:
+            def __init__(self, *args, **kwargs):
+                self.visible = False
+
+            def present(self, *args, **kwargs):
+                present_sig.bind(self, *args, **kwargs)
+                calls.append(("present", args[1], args[2]))
+                self.visible = True
+
+            def raise_top(self):
+                calls.append(("raise_top",))
+
+            def hover(self):
+                return None
+
+            def hide(self):
+                self.visible = False
+
+            def destroy(self):
+                self.visible = False
+
+        class FakeRoot:
+            def winfo_screenwidth(self):
+                return 1920
+
+            def winfo_screenheight(self):
+                return 1080
+
+            def after(self, ms, fn):
+                return 1
+
+            def after_cancel(self, token):
+                pass
+
+        with mock.patch("companion.overlay.LayeredWindow", StrictFakeWindow):
+            bar = CaptionBar(FakeRoot(), desktop=object())
+            bar.update("正在聆听，请说话…", speaker="user", visible=True, partial=True, locale="zh")
+            self.assertTrue(any(c[0] == "present" for c in calls))
+            self.assertTrue(any(c[0] == "raise_top" for c in calls))
+            bar.destroy()
+
+            calls.clear()
+            prompt = ChoicePrompt(FakeRoot(), desktop=object(), question="保存到哪里？",
+                                  options=["桌面", "文档"], progress=lambda: 0.8,
+                                  on_select=lambda idx: None, locale="zh")
+            self.assertTrue(any(c[0] == "present" for c in calls))
+            self.assertTrue(any(c[0] == "raise_top" for c in calls))
+            prompt.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()
