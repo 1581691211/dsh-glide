@@ -17,7 +17,7 @@ from .executor import InputController, InputStopped
 from .hooks import PhysicalInputMonitor, Win32InputHooks
 from .observation import (FrameStore, ObservationService, _window_selector, activate_window,
                           get_foreground_window, list_windows)
-from .overlay import Guardian, GuardianBusy, Overlay, cursor_duration
+from .overlay import ChoiceManager, Guardian, GuardianBusy, Overlay, cursor_duration
 from .scheduler import ActionScheduler, SchedulerBusy
 from .session import AuthorityUnavailable, SessionAuthority, StaleGeneration
 from .uia import UIAWorker
@@ -176,6 +176,7 @@ class CompanionServer(ThreadingHTTPServer):
             self.overlay = Overlay(headless=headless, on_stop=self.stop_actions,
                                    audio_level=lambda: self.voice.level)
             self.guardian = Guardian(overlay=self.overlay)
+            self.choices = ChoiceManager(overlay=self.overlay)
             if not headless:
                 self.hooks.start()
         except Exception:
@@ -854,6 +855,7 @@ class CompanionServer(ThreadingHTTPServer):
             self._trust.clear()
         self.controller.request_stop()
         self.guardian.stop()
+        self.choices.stop()
         try:
             try:
                 self.voice.cancel()
@@ -875,9 +877,16 @@ class CompanionServer(ThreadingHTTPServer):
                     text=text, speaker=speaker, visible=True, partial=not final,
                     auto_hide_ms=0 if not final else 5500,
                 )
+            def on_started():
+                self.overlay.set_pill("Listening...", True, False)
+                is_zh = (language or "").lower().startswith("zh") or (self.overlay.locale == "zh")
+                prompt_text = "正在聆听，请说话…" if is_zh else "Listening, speak now..."
+                self.overlay.set_caption(
+                    text=prompt_text, speaker="user", visible=True, partial=True, auto_hide_ms=0,
+                )
             self.voice.start(
                 language=language,
-                on_started=lambda: self.overlay.set_pill("Listening...", True, False),
+                on_started=on_started,
                 on_partial=on_partial,
             )
         return {"ok": True, "recording": True}
@@ -918,6 +927,7 @@ class CompanionServer(ThreadingHTTPServer):
                 raise SchedulerBusy("wait for the active command to finish before resuming")
             self.controller.reset_stop()
             self.guardian.reset_stop()
+            self.choices.reset_stop()
             self._stopped.clear()
             self.clear_trust()
             generation = self.authority.resume()
@@ -1090,6 +1100,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return 200, server.voice_stop(**body)
         if self.path == "/voice/status":
             return 200, {"ok": True, **server.voice.status(**body)}
+        if self.path == "/voice/config":
+            return 200, {"ok": True, **server.voice.configure(**body)}
         if self.path == "/guardian/decision":
             decision = body.get("decision")
             if decision not in ("approve", "cancel"):
@@ -1115,6 +1127,21 @@ class CompanionHandler(BaseHTTPRequestHandler):
             if server._stopped.is_set():
                 return 200, {"ok": False, "decision": "stopped"}
             server.annotate(**body)
+            return 200, {"ok": True}
+        if self.path == "/ask":
+            if server._stopped.is_set():
+                return 200, {"ok": False, "decision": "stopped"}
+            return 200, server.choices.ask(
+                body.get("question"),
+                body.get("options"),
+                timeout=body.get("timeout", 45),
+            )
+        if self.path == "/ask/respond":
+            idx = body.get("index")
+            if idx is not None and type(idx) is not int:
+                raise ValueError("index must be an integer or null")
+            if not server.choices.respond(idx):
+                return 409, {"ok": False, "error": "no pending clarification"}
             return 200, {"ok": True}
         if self.path == "/caption":
             if body.get("visible") is False:

@@ -9,9 +9,9 @@ import time
 from .capture import desktop_bounds, enable_dpi_awareness, integer, number
 from .layered import LayeredDesktop, LayeredWindow
 from .visuals import (ANNOTATION_MARGIN, env_locale, render_box_annotation,
-                      render_caption, render_cursor, render_guardian, render_pill,
-                      render_text_annotation, render_window_border_edges,
-                      resolve_locale)
+                      render_caption, render_caption_choices, render_cursor,
+                      render_guardian, render_pill, render_text_annotation,
+                      render_window_border_edges, resolve_locale)
 
 
 CURSOR_SPEEDS = {"instant": 0.0, "fast": 0.12, "normal": 0.18, "slow": 0.30}
@@ -416,6 +416,74 @@ class CaptionBar:
         self.window.destroy()
 
 
+class ChoicePrompt:
+    """Interactive bottom-center clarification card with clickable option pills."""
+
+    def __init__(self, root, desktop, question, options, progress, on_select, locale=None):
+        self.root = root
+        self.question = question
+        self.options = list(options)
+        self._progress = progress
+        self._on_select = on_select
+        self._locale = locale
+        self._frame = None
+        self.window = LayeredWindow(
+            desktop,
+            on_click=self._handle_click,
+            on_key=self._handle_key,
+            exclude_from_capture=True,
+        )
+        try:
+            self._tick()
+        except Exception:
+            self.window.destroy()
+            raise
+
+    def _handle_click(self, hit):
+        if isinstance(hit, str) and hit.startswith("opt:"):
+            try:
+                idx = int(hit.split(":", 1)[1])
+                if 0 <= idx < len(self.options):
+                    self._finish(idx)
+                    return
+            except ValueError:
+                pass
+        if hit == "cancel":
+            self._finish(None)
+
+    def _handle_key(self, key):
+        if key == "escape":
+            self._finish(None)
+        elif key == "enter" and self.options:
+            self._finish(0)
+
+    def _tick(self):
+        self._frame = None
+        image, hits = render_caption_choices(
+            self.question, self.options, self._progress(), self.window.hover(), locale=self._locale
+        )
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        x = max(8, (screen_w - image.width) // 2)
+        y = max(8, screen_h - image.height - 76)
+        self.window.present(image, x, y, hits, topmost=True)
+        self._frame = self.root.after(60, self._tick)
+
+    def _finish(self, index):
+        self._cancel_frame()
+        self.window.hide()
+        self._on_select(index)
+
+    def _cancel_frame(self):
+        if self._frame is not None:
+            self.root.after_cancel(self._frame)
+            self._frame = None
+
+    def destroy(self):
+        self._cancel_frame()
+        self.window.destroy()
+
+
 class Overlay:
     """Thread-safe facade. Tk is created and run only on the owning thread."""
 
@@ -431,6 +499,9 @@ class Overlay:
         self.pill = {"text": "DSH Glide", "visible": False}
         self.pill_auto_hide = True
         self.caption = {"text": "", "speaker": "assistant", "visible": False, "partial": False}
+        self.choice = None
+        self._choice_started = 0.0
+        self._choice_timeout = 45
         self.locale = None
         self.confirmation = None
         self._confirmation_started = 0.0
@@ -458,6 +529,7 @@ class Overlay:
                                    audio_level=self._audio_level)
         self._task_pill.update(**self.pill)
         self._caption_bar = CaptionBar(self.root, self._desktop)
+        self._choice_prompt = None
         self._prompt = None
         self._prompt_after = None
         self._gui_destroyed = False
@@ -497,6 +569,7 @@ class Overlay:
             return
         self._gui_destroyed = True
         self._remove_prompt()
+        self._remove_choice_prompt()
         self._caption_bar.destroy()
         self._task_pill.destroy()
         self._ghost_cursor.destroy()
@@ -704,6 +777,45 @@ class Overlay:
     def _hide_caption(self):
         self._caption_bar.hide()
 
+    def show_choices(self, request_id, question, options, callback, timeout=45):
+        with self._lock:
+            self.choice = {"id": request_id, "question": question, "options": list(options)}
+            self._choice_started = time.monotonic()
+            self._choice_timeout = timeout
+            locale = self.locale
+            self._post(self._show_choice_prompt, request_id, question, list(options), callback, locale)
+
+    def _choice_progress(self, request_id):
+        with self._lock:
+            if self.choice is None or self.choice["id"] != request_id or not self._choice_timeout:
+                return 0.0
+            elapsed = time.monotonic() - self._choice_started
+            return max(0.0, 1 - elapsed / self._choice_timeout)
+
+    def _show_choice_prompt(self, request_id, question, options, callback, locale):
+        self._remove_choice_prompt()
+        self._caption_bar.hide()
+        with self._lock:
+            if self.choice is None or self.choice["id"] != request_id:
+                return
+        self._choice_prompt = ChoicePrompt(
+            self.root, self._desktop, question, options,
+            lambda: self._choice_progress(request_id),
+            lambda idx: callback(request_id, idx),
+            locale=locale,
+        )
+
+    def hide_choices(self, request_id):
+        with self._lock:
+            if self.choice is not None and self.choice["id"] == request_id:
+                self.choice = None
+                self._post(self._remove_choice_prompt)
+
+    def _remove_choice_prompt(self):
+        if getattr(self, "_choice_prompt", None) is not None:
+            self._choice_prompt.destroy()
+            self._choice_prompt = None
+
     def show_confirmation(self, request_id, x, y, callback, summary="Allow action?"):
         with self._lock:
             self.confirmation = {"id": request_id, "x": x, "y": y, "summary": summary}
@@ -850,6 +962,82 @@ class Guardian:
         with self._condition:
             self._stopped = True
             return self._resolve("stopped")
+
+    def reset_stop(self):
+        with self._condition:
+            self._stopped = False
+
+
+class ChoiceManager:
+    """Coordinate one interactive desktop subtitle clarification prompt at a time."""
+
+    def __init__(self, overlay):
+        self.overlay = overlay
+        self._condition = threading.Condition()
+        self._next_id = 0
+        self._pending = None
+        self._options = []
+        self._result = None
+        self._stopped = False
+
+    @property
+    def pending(self):
+        with self._condition:
+            return self._pending is not None
+
+    def ask(self, question, options, timeout=45):
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a nonempty string")
+        if not isinstance(options, list) or not (1 <= len(options) <= 4) or not all(
+                isinstance(opt, str) and opt.strip() for opt in options):
+            raise ValueError("options must be a list of 1 to 4 nonempty strings")
+        number(timeout, "timeout", 1, 180)
+        cleaned_options = [opt.strip() for opt in options]
+        with self._condition:
+            if self._pending is not None:
+                raise GuardianBusy("a clarification prompt is already pending")
+            if self._stopped:
+                return {"ok": False, "decision": "stopped"}
+            self._next_id += 1
+            request_id = self._pending = self._next_id
+            self._options = cleaned_options
+            self._result = None
+            try:
+                self.overlay.show_choices(request_id, question.strip(), cleaned_options, self._select, timeout=timeout)
+                if not self._condition.wait_for(lambda: self._result is not None, timeout):
+                    self._result = {"ok": False, "decision": "timeout"}
+                return dict(self._result)
+            finally:
+                self.overlay.hide_choices(request_id)
+                self._pending = None
+                self._options = []
+                self._result = None
+
+    def _select(self, request_id, index):
+        with self._condition:
+            if self._pending != request_id or self._result is not None:
+                return False
+            if index is None:
+                self._result = {"ok": False, "decision": "cancelled"}
+            elif isinstance(index, int) and 0 <= index < len(self._options):
+                self._result = {"ok": True, "decision": "selected", "index": index, "choice": self._options[index]}
+            else:
+                return False
+            self._condition.notify_all()
+            return True
+
+    def respond(self, index=None):
+        with self._condition:
+            if self._pending is None:
+                return False
+            return self._select(self._pending, index)
+
+    def stop(self):
+        with self._condition:
+            self._stopped = True
+            if self._pending is not None and self._result is None:
+                self._result = {"ok": False, "decision": "stopped"}
+                self._condition.notify_all()
 
     def reset_stop(self):
         with self._condition:

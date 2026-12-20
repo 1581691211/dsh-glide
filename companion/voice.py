@@ -513,6 +513,8 @@ class VoiceEngine:
 
     def __init__(self, *, dry_run=False, recorder=None, transcriber=None):
         self._recorder = recorder if recorder is not None else WaveInRecorder(dry_run=dry_run)
+        self._dry_run = dry_run
+        self._injected_transcriber = transcriber
         self._lock = threading.RLock()
         self._state = "idle"
         self._started = None
@@ -520,22 +522,48 @@ class VoiceEngine:
         self._language = None
         self._cancelled = False
         self._model = None
+        self._model_name = None
         self._partial_text = ""
         self._assistant_text = ""
+        self._last_error = None
         self._on_partial = None
         self._stream_halt = threading.Event()
         self._stream_thread = None
         self._ws_session = None
         self._prev_on_pcm = getattr(self._recorder, "on_pcm", None)
-        self._url = os.environ.get("GLIDE_STT_URL")
-        self._dashscope_key = os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("GLIDE_DASHSCOPE_KEY")
-        self._gemini_live_key = os.environ.get("GLIDE_GEMINI_LIVE_KEY") or (
-            os.environ.get("GEMINI_API_KEY") if os.environ.get("GLIDE_VOICE_ENGINE") == "gemini-live" else None
+        self._cfg_engine = "auto"
+        self._cfg_api_key = ""
+        self._cfg_url = ""
+        self._cfg_model = ""
+        self._cfg_hf_endpoint = ""
+        self._resolve_backend()
+
+    def _resolve_backend(self):
+        self._url = self._cfg_url or os.environ.get("GLIDE_STT_URL") or ""
+        self._dashscope_key = (
+            (self._cfg_api_key if self._cfg_engine == "dashscope-realtime" else "")
+            or os.environ.get("DASHSCOPE_API_KEY")
+            or os.environ.get("GLIDE_DASHSCOPE_KEY")
+            or ""
         )
-        if transcriber is not None:
-            self.engine, self._transcriber = "injected", transcriber
-        elif dry_run:
+        self._gemini_live_key = (
+            (self._cfg_api_key if self._cfg_engine == "gemini-live" else "")
+            or os.environ.get("GLIDE_GEMINI_LIVE_KEY")
+            or (os.environ.get("GEMINI_API_KEY") if os.environ.get("GLIDE_VOICE_ENGINE") == "gemini-live" else "")
+            or ""
+        )
+        if self._injected_transcriber is not None:
+            self.engine, self._transcriber = "injected", self._injected_transcriber
+        elif self._dry_run:
             self.engine, self._transcriber = "dry-run", lambda wav, language: "[dry-run voice transcript]"
+        elif self._cfg_engine == "gemini-live":
+            self.engine, self._transcriber = "gemini-live", None
+        elif self._cfg_engine == "dashscope-realtime":
+            self.engine, self._transcriber = "dashscope-realtime", None
+        elif self._cfg_engine == "http":
+            self.engine, self._transcriber = "http", self._transcribe_http
+        elif self._cfg_engine == "faster-whisper":
+            self.engine, self._transcriber = "faster-whisper", self._transcribe_local
         elif self._gemini_live_key:
             self.engine, self._transcriber = "gemini-live", None
         elif self._dashscope_key:
@@ -544,6 +572,37 @@ class VoiceEngine:
             self.engine, self._transcriber = "http", self._transcribe_http
         else:
             self.engine, self._transcriber = "faster-whisper", self._transcribe_local
+
+    def configure(self, engine=None, api_key=None, url=None, model=None, hf_endpoint=None):
+        """Hot-update voice backend settings from DSH UI without restarting."""
+        valid = ("auto", "faster-whisper", "dashscope-realtime", "gemini-live", "http")
+        if engine is not None and engine not in valid:
+            raise ValueError(f"engine must be one of {', '.join(valid)}")
+        for name, val in (("api_key", api_key), ("url", url), ("model", model), ("hf_endpoint", hf_endpoint)):
+            if val is not None and not isinstance(val, str):
+                raise ValueError(f"{name} must be a string")
+        with self._lock:
+            if self._state != "idle":
+                raise VoiceBusy("cannot reconfigure voice while recording or transcribing")
+            if engine is not None:
+                self._cfg_engine = engine
+            if api_key is not None:
+                self._cfg_api_key = api_key.strip()
+            if url is not None:
+                self._cfg_url = url.strip()
+            if model is not None:
+                next_model = model.strip()
+                if next_model != self._cfg_model:
+                    self._model = None
+                    self._model_name = None
+                self._cfg_model = next_model
+            if hf_endpoint is not None:
+                self._cfg_hf_endpoint = hf_endpoint.strip()
+                if self._cfg_hf_endpoint:
+                    os.environ["HF_ENDPOINT"] = self._cfg_hf_endpoint
+            self._last_error = None
+            self._resolve_backend()
+            return {"engine": self.engine, "streaming": self.engine in ("faster-whisper", "dashscope-realtime", "gemini-live")}
 
     @property
     def level(self):
@@ -582,7 +641,9 @@ class VoiceEngine:
             last_len = len(pcm)
             try:
                 partial = self._transcribe_local(pcm_to_wav(pcm), language)
-            except Exception:
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = str(exc)
                 return
             if partial and not self._cancelled and self._state == "recording":
                 self._emit_partial(partial, "user", False)
@@ -595,21 +656,28 @@ class VoiceEngine:
                 raise ValueError("language must be a nonempty string")
             self._partial_text = ""
             self._assistant_text = ""
+            self._last_error = None
             self._on_partial = on_partial
             self._stream_halt.clear()
             self._ws_session = None
 
             if self.engine == "dashscope-realtime":
+                if not self._dashscope_key:
+                    raise RuntimeError("DashScope API Key 未配置（请在 Glide 菜单 -> 语音设置中填写）")
                 ws_session = _DashScopeRealtimeSession(
-                    self._dashscope_key, language=language, on_partial=self._emit_partial
+                    self._dashscope_key, language=language, model=self._cfg_model or None,
+                    on_partial=self._emit_partial,
                 )
                 ws_session.start()
                 self._ws_session = ws_session
                 if hasattr(self._recorder, "on_pcm"):
                     self._recorder.on_pcm = ws_session.push_pcm
             elif self.engine == "gemini-live":
+                if not self._gemini_live_key:
+                    raise RuntimeError("Gemini Live API Key 未配置（请在 Glide 菜单 -> 语音设置中填写）")
                 ws_session = _GeminiLiveSubtitleSession(
-                    self._gemini_live_key, language=language, on_partial=self._emit_partial
+                    self._gemini_live_key, language=language, model=self._cfg_model or None,
+                    on_partial=self._emit_partial,
                 )
                 ws_session.start()
                 self._ws_session = ws_session
@@ -735,13 +803,16 @@ class VoiceEngine:
                 "streaming": self.engine in ("faster-whisper", "dashscope-realtime", "gemini-live"),
                 "partial_text": self._partial_text if recording else "",
                 "assistant_text": self._assistant_text if recording else "",
+                "error": self._last_error,
                 "duration_ms": duration,
             }
 
     def _transcribe_http(self, wav, language):
+        if not self._url:
+            raise RuntimeError("HTTP STT URL 未配置（请在 Glide 菜单 -> 语音设置中填写）")
         boundary = uuid.uuid4().hex
         body = []
-        fields = {"model": os.environ.get("GLIDE_STT_MODEL", "whisper-1")}
+        fields = {"model": self._cfg_model or os.environ.get("GLIDE_STT_MODEL", "whisper-1")}
         if language is not None:
             fields["language"] = language
         for name, value in fields.items():
@@ -754,7 +825,7 @@ class VoiceEngine:
             f"\r\n--{boundary}--\r\n".encode(),
         ])
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-        if key := (os.environ.get("GLIDE_STT_API_KEY") or os.environ.get("GLIDE_STT_KEY")):
+        if key := (self._cfg_api_key or os.environ.get("GLIDE_STT_API_KEY") or os.environ.get("GLIDE_STT_KEY")):
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(self._url, data=b"".join(body), headers=headers, method="POST")
         try:
@@ -764,11 +835,12 @@ class VoiceEngine:
             raise RuntimeError(f"HTTP speech-to-text failed: {exc}") from exc
 
     def _transcribe_local(self, wav, language):
-        if self._model is None:
-            name = os.environ.get("GLIDE_WHISPER_MODEL", "base")
+        name = self._cfg_model or os.environ.get("GLIDE_WHISPER_MODEL", "base")
+        if self._model is None or self._model_name != name:
             try:
                 from faster_whisper import WhisperModel
                 self._model = WhisperModel(name, device="cpu", compute_type="int8")
+                self._model_name = name
             except Exception as exc:
                 raise RuntimeError(f"faster-whisper model {name!r} is unavailable: {exc}") from exc
         segments, _ = self._model.transcribe(io.BytesIO(wav), language=language)

@@ -14,6 +14,7 @@ from companion.visuals import (
     localize_pill_text,
     render_box_annotation,
     render_caption,
+    render_caption_choices,
     render_cursor,
     render_guardian,
     render_pill,
@@ -211,6 +212,40 @@ class OverlayLocalizationTests(unittest.TestCase):
             server.stop_actions("double_esc")
             self.assertFalse(server.overlay.caption["visible"])
             self.assertEqual(server.overlay.caption["text"], "")
+        finally:
+            server.server_close()
+
+    def test_caption_choices_card_and_choice_manager_selection_and_stop(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+
+        img, hits = render_caption_choices(
+            "要把内容保存到哪里？", ["保存到桌面", "覆盖原文件", "取消"], progress=0.8, hover="opt:0", locale="zh"
+        )
+        self.assertTrue(_has_alpha_variance(img))
+        for key in ("opt:0", "opt:1", "opt:2", "cancel"):
+            self.assertIn(key, hits)
+
+        server = CompanionServer(host="127.0.0.1", port=0, headless=True, dry_run=True)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(server.choices.ask, "保存到哪里？", ["桌面", "文档"], 10)
+                deadline = time.monotonic() + 2
+                while not server.choices.pending and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertTrue(server.choices.pending)
+                self.assertTrue(server.choices.respond(1))
+                res = pending.result(timeout=3)
+            self.assertEqual(res, {"ok": True, "decision": "selected", "index": 1, "choice": "文档"})
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(server.choices.ask, "继续？", ["是", "否"], 10)
+                deadline = time.monotonic() + 2
+                while not server.choices.pending and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                server.stop_actions("double_esc")
+                res2 = pending.result(timeout=3)
+            self.assertEqual(res2, {"ok": False, "decision": "stopped"})
         finally:
             server.server_close()
 

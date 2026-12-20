@@ -92,7 +92,8 @@ Once enabled for the current session via the **Glide** pill in the DSH composer:
 1. **`glide_observe`** — DPI-aware desktop or active-window capture (`jpeg` quality `82`, `maxDimension: 1280`) paired with a zero-dependency **Windows UIA COM MTA worker** (`uia: true` by default). Automatically overlays a subtle 100px coordinate ruler (`grid: "auto"`) when a Chromium/Electron window exposes `<= 6` UIA controls, and optionally lists visible desktop windows (`includeWindows: true`). Returns `observation_id`, `window` identity, `frame` (`scale_x`/`scale_y`), interactive `elements` (`@obsN:eM`, password fields redacted), and structured `noticeReason` fallback for text-only models.
 2. **`glide_annotate`** — Draw pixel-accurate highlight boxes and callouts on the transparent click-through canvas. Supports semantic UIA element targeting (`box @obsN:eM #22d3ee`, `text @obsN:eM #22d3ee: Label` — snaps directly to exact `rect_px` and auto-places labels without top-edge clipping) as well as explicit physical coordinates (`text X,Y` top-left / `nw` anchor), cursor glide, and `clear`, without emitting any real mouse/keyboard input.
 3. **`glide_control`** — Single-writer local `POST /batch` pipeline with idempotent `command_id` & `generation` safety. Supports cross-window `activate`, atomic UTF-16 clipboard `paste`, semantic UIA commands (`invoke @obsN:eM`, `focus`, `set_value field="..." value="..."`, with automatic `fallback_click` when a control lacks a UIA pattern), mixed canvas annotations, and coordinate DSL (`move X,Y [instant|fast|normal|slow]`, `click`, `scroll`, `type`, `hotkey`, `selection`). Runs confirmation-free by default (`guardian: "auto"`) with visible virtual-cursor glide + click ripple, while staying interruptible at any moment via Double-Esc or TaskPill Stop (optional `--takeover` enables mouse-move pause); opt in to `guardian: "confirm"` for two-phase local approval. Pass `observeAfter: true` to attach a settled screenshot and UIA elements via **DisplayFrameFence** in the same turn.
-4. **`glide_session`** — Inspect companion status & recent audit timeline (`state`), run environment diagnostics (`doctor`), or trigger emergency `stop` (enable and resume from the DSH web client menu).
+4. **`glide_ask`** — Show a brief clarifying question directly on the bottom-center desktop subtitle card with **1–4 clickable option buttons** when a spoken voice request is ambiguous, returning the user's pick straight to the agent without switching windows.
+5. **`glide_session`** — Inspect companion status & recent audit timeline (`state`), run environment diagnostics (`doctor`), or trigger emergency `stop` (enable and resume from the DSH web client menu).
 
 ---
 
@@ -183,16 +184,12 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
-## Real-Time Streaming Voice & Floating Desktop Subtitles (Silent AI Captions)
+## Real-Time Streaming Voice, Voice-Turn Subtitles & Clickable Clarifications
 
-Click the **microphone** button next to the **Glide** pill in the DSH composer for a Skydive-style **live subtitle** experience (AI replies stream as clean floating desktop captions without speaking aloud):
-- **Live Desktop AI Subtitles (Works with Any DSH Model, Zero Extra Keys)**: Subscribes to DSH's official `agent/assistant-stream` event stream and renders streaming tokens onto a click-through, `WDA_EXCLUDEFROMCAPTURE` bottom-center `CaptionBar` so you can follow answers while staying inside Notepad, Chrome, or VS Code.
-- **3 Real-Time Streaming Voice Backends**:
-  - **Local Chunked Streaming (Default)**: Win32 `winmm.dll` 16 kHz capture + `faster-whisper` rolling window & energy VAD pushes live partial captions every ~0.85s as you speak (`GLIDE_WHISPER_MODEL`, optional `HF_ENDPOINT`).
-  - **DashScope Paraformer Realtime (WebSocket)**: Set `DASHSCOPE_API_KEY` (optional `GLIDE_DASHSCOPE_MODEL=paraformer-realtime-v2`) for sub-300ms streaming WebSocket transcription.
-  - **Gemini Live Silent-Subtitle Mode (WebSocket)**: Set `GLIDE_GEMINI_LIVE_KEY` (or `GLIDE_VOICE_ENGINE=gemini-live` + `GEMINI_API_KEY`) to connect to `BidiGenerateContent` with `responseModalities: ["TEXT"]` — streams both your live spoken transcript and Gemini's silent text reply directly to the desktop `CaptionBar`.
-  - **OpenAI-Compatible HTTP Fallback**: Still supports `GLIDE_STT_URL` + `GLIDE_STT_API_KEY`.
-- **Native Composer Injection & Direct Send**: Inserts finalized transcripts via `inputActions.insertText()`, or enable **Voice + Screen** / **Steer Mode** via `sessionController.prompt` with 1.5s deduplication.
+Click the **microphone** button next to the **Glide** pill for a Skydive-style **voice-turn subtitle** workflow (zero desktop popups during normal typed chat; silent text-only AI captions when you speak):
+- **0ms Subtitle Bar & Voice-Turn Gated AI Replies**: Clicking the mic immediately displays the click-through `CaptionBar` (`WDA_EXCLUDEFROMCAPTURE`) with live streaming speech transcription; once sent, DSH's streaming AI reply (`agent/assistant-stream`) appears as silent live desktop subtitles.
+- **Interactive Clarifying Options (`glide_ask`)**: If your spoken command is ambiguous, the AI can pop up a clarifying question with **1–4 clickable option pills** right on the desktop subtitle card.
+- **Built-in DSH "Voice Setup" Panel (No Env Vars Needed)**: Open the Glide menu → **Voice Setup** to pick an engine (**Local `faster-whisper` streaming**, **DashScope Realtime**, **Gemini Live silent text-only**, or **OpenAI-compatible HTTP**), paste your API key (saved locally in `~/.dsh/dsh-glide-prefs.json` and masked in UI), toggle HF mirror, or click **Test Subtitles** to preview instantly.
 
 ## Requirements
 

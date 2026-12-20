@@ -70,7 +70,7 @@ test('Cordis apply is safe with missing or broken optional services', async () =
   await host.dispose()
   const toolsOnly = mockContext(['tools'])
   apply(toolsOnly.ctx)
-  assert.equal(toolsOnly.tools.size, 4)
+  assert.equal(toolsOnly.tools.size, 5)
   assert.equal(toolsOnly.routes.size, 0)
   await toolsOnly.dispose()
   assert.doesNotThrow(() => apply({ effect: () => { throw new Error('missing effect') } }))
@@ -80,8 +80,8 @@ test('mock routes authorize, enforce methods, and isolate session opt-in without
   const host = mockContext()
   t.after(() => host.dispose())
   apply(host.ctx, { prefsPath: null, companion })
-  assert.equal(host.routes.size, 10)
-  assert.equal(host.tools.size, 4)
+  assert.equal(host.routes.size, 12)
+  assert.equal(host.tools.size, 5)
   for (const tool of host.tools.values()) {
     assert.equal(tool.parameters.type, 'object')
     assert.equal(tool.output.schema.type, 'object')
@@ -566,22 +566,41 @@ test('client locale from web routes forwards cleanly to companion /pill', async 
   assert(session.recentAudit.some(entry => entry.path === '/pill' && entry.ok))
 })
 
-test('agent/assistant-stream forwards live AI reply subtitles and honors captions toggle', async t => {
+test('agent/assistant-stream is voice-turn gated and voice/config persists masked key + caption/test works', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'glide-vcfg-'))
+  const prefsPath = join(dir, 'prefs.json')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
   const host = mockContext()
   t.after(() => host.dispose())
-  apply(host.ctx, { enabled: true, prefsPath: null, companion })
+  apply(host.ctx, { enabled: true, prefsPath, companion })
 
-  // Start companion via a lightweight annotate call
-  assert.equal((await host.call('annotate', { commands: 'clear' }, 'cap-s')).ok, true)
-  const initialState = await host.route('state', { id: 'cap-s' })
-  assert.equal(initialState.captions, true)
+  // Save voice settings via web route: key is masked in response and persisted to prefs.
+  const saved = await host.route('voice/config', {
+    id: 'cap-s',
+    body: { engine: 'dashscope-realtime', apiKey: 'sk-1234567890abcdef', model: 'paraformer-realtime-v2', hfMirror: true },
+  })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.voiceConfig.engine, 'dashscope-realtime')
+  assert.equal(saved.voiceConfig.hasApiKey, true)
+  assert.equal(saved.voiceConfig.apiKeyPreview, 'sk-1****cdef')
+  assert.equal(saved.voiceConfig.hfMirror, true)
 
-  // Emit official DSH assistant-stream frames
+  // Test caption route starts companion cleanly.
+  const tested = await host.route('caption/test', { id: 'cap-s' })
+  assert.equal(tested.ok, true)
+
+  // Trigger a voice turn so voice-gated subtitles arm for cap-s.
+  assert.equal((await host.route('voice/start', { id: 'cap-s', body: { language: 'zh' } })).ok, true)
   host.ctx.emit('agent/assistant-stream', { agent: { id: 'cap-s' }, frame: { type: 'start', attemptId: 'cap-s:1' } })
   host.ctx.emit('agent/assistant-stream', { agent: { id: 'cap-s' }, frame: { type: 'chunk', chunk: { type: 'text-delta', text: '正在帮你打开 **记事本**…' } } })
   host.ctx.emit('agent/assistant-stream', { agent: { id: 'cap-s' }, frame: { type: 'end', outcome: { kind: 'committed' } } })
   await delay(60)
+  assert.equal((await host.route('voice/stop', { id: 'cap-s', body: { autoSend: false } })).ok, true)
 
   const disabled = await host.route('toggle', { id: 'cap-s', body: { enabled: true, captions: false } })
   assert.equal(disabled.captions, false)
+
+  // Verify glide_ask tool is registered.
+  assert(host.tools.has('glide_ask'))
 })

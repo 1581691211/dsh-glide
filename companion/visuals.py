@@ -505,6 +505,77 @@ def render_caption(text, speaker="assistant", partial=False, locale=None, max_wi
     return surface.finish()
 
 
+def render_caption_choices(question, options, progress=1.0, hover=None, locale=None, max_width=700):
+    """Render an interactive bottom-center subtitle card with clickable clarification options."""
+    lang = resolve_locale(locale)
+    accent = "#22d3ee"
+    header = "AI 追问 · 请选择" if lang == "zh" else "AI Question · Pick an option"
+    cancel_label = "取消" if lang == "zh" else "Cancel"
+    scale = 2
+    q_lines = _wrap_caption_lines(question, 15, max(260, int(max_width) - 56), max_lines=2, scale=scale)
+    if not q_lines:
+        q_lines = ["?"]
+    clean_opts = [_fit_text(opt, 13, 180, bold=True) for opt in list(options)[:4]]
+
+    btn_font = _font(13, True, scale)
+    btn_widths = [max(86, math.ceil(btn_font.getlength(f"{i + 1}. {opt}") / scale) + 28)
+                  for i, opt in enumerate(clean_opts)]
+    cancel_w = max(64, math.ceil(btn_font.getlength(cancel_label) / scale) + 24)
+    row_w = sum(btn_widths) + max(0, len(btn_widths) - 1) * 8 + 8 + cancel_w
+    q_font = _font(15, False, scale)
+    q_w = max(math.ceil(q_font.getlength(line) / scale) for line in q_lines)
+    width = max(360, min(int(max_width) + 28, max(q_w, row_w) + 56))
+    line_h = 24
+    q_height = len(q_lines) * line_h
+    btn_y0 = 42 + q_height + 10
+    btn_h = 34
+    height = btn_y0 + btn_h + 26
+    surface = _Surface(width, height, scale=scale)
+    _glass(surface, (10, 9, width - 10, height - 11), 16, accent)
+
+    surface.ellipse((24, 21, 30, 27), fill=accent)
+    surface.text((38, 24), header, 12, "#7dd3fc", bold=True)
+    for idx, line in enumerate(q_lines):
+        surface.text((24, 44 + idx * line_h), line, 15, "#f8fafc", False, "lm")
+
+    hits = {}
+    x = 24
+    for idx, (opt, bw) in enumerate(zip(clean_opts, btn_widths)):
+        key = f"opt:{idx}"
+        # Keep buttons inside card if combined width exceeds max_width.
+        if x + bw > width - 24 - cancel_w - 8:
+            bw = max(68, width - 24 - cancel_w - 8 - x)
+        rect = (x, btn_y0, x + bw, btn_y0 + btn_h)
+        is_hover = hover == key
+        surface.rounded(rect, 17,
+                        (27, 158, 121, 255) if is_hover else (23, 39, 58, 245),
+                        (103, 232, 249, 235) if is_hover else (56, 189, 248, 165), 1.2)
+        surface.text(((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2),
+                     f"{idx + 1}. {opt}", 13, "#042f2e" if is_hover else "#e2e8f0", True, "mm")
+        hits[key] = rect
+        x += bw + 8
+
+    cancel_rect = (width - 24 - cancel_w, btn_y0, width - 24, btn_y0 + btn_h)
+    is_cancel = hover == "cancel"
+    surface.rounded(cancel_rect, 17,
+                    (53, 65, 82, 255) if is_cancel else (27, 37, 52, 240),
+                    (110, 123, 147, 210), 1)
+    surface.text(((cancel_rect[0] + cancel_rect[2]) / 2, (cancel_rect[1] + cancel_rect[3]) / 2),
+                 cancel_label, 12, "#dce5ee", True, "mm")
+    hits["cancel"] = cancel_rect
+
+    bar_y = btn_y0 + btn_h + 9
+    surface.rounded((24, bar_y, width - 24, bar_y + 3), 1.5, "#303b48")
+    image = surface.finish()
+    progress = min(1.0, max(0.0, progress))
+    if progress:
+        bar_w = image.width - 48
+        bar = _Surface(bar_w + 2, 6, scale=scale)
+        bar.rounded((1, 1, 1 + bar_w * progress, 4), 1.5, accent)
+        image.alpha_composite(bar.finish(), (23, bar_y - 1))
+    return image, hits
+
+
 def render_window_border_edges(width, height, color="#facc15", thickness=10):
     """Render 4 lightweight, inward-glowing border strips for a target window.
 

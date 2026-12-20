@@ -385,6 +385,24 @@ class VoiceHTTPTests(unittest.TestCase):
             self.assertEqual(eng2.engine, "gemini-live")
             self.assertTrue(eng2.status()["streaming"])
 
+    def test_voice_configure_hot_updates_engine_and_start_shows_caption_immediately(self):
+        with patch.dict(os.environ, {"GLIDE_STT_URL": "", "DASHSCOPE_API_KEY": "", "GLIDE_GEMINI_LIVE_KEY": ""}, clear=False):
+            eng = VoiceEngine(recorder=FakeRecorder())
+            self.assertEqual(eng.engine, "faster-whisper")
+            cfg = eng.configure(engine="dashscope-realtime", api_key="sk-live-123", model="paraformer-realtime-v2")
+            self.assertEqual(cfg, {"engine": "dashscope-realtime", "streaming": True})
+            self.assertEqual(eng.engine, "dashscope-realtime")
+            cfg2 = eng.configure(engine="gemini-live", api_key="gm-live-456")
+            self.assertEqual(cfg2, {"engine": "gemini-live", "streaming": True})
+
+        # HTTP /voice/start must immediately show CaptionBar so user sees live subtitles at 0ms.
+        self.assertEqual(self.post("/voice/start", {"language": "zh"})[0], 200)
+        self.assertTrue(self.server.overlay.caption["visible"])
+        self.assertEqual(self.server.overlay.caption["speaker"], "user")
+        self.assertTrue(self.server.overlay.caption["partial"])
+        self.assertIn("聆听", self.server.overlay.caption["text"])
+        self.assertEqual(self.post("/voice/stop")[0], 200)
+
 
 class ListeningVisualTests(unittest.TestCase):
     def test_audio_level_changes_listening_bars_without_moving_stop(self):

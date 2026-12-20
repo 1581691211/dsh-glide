@@ -92,7 +92,8 @@ flowchart LR
 1. **`glide_observe`**：DPI 感知全屏/前台窗口截屏（默认 `jpeg` 质量 `82`、最长边 `1280`）+ 零依赖 **Windows UIA COM MTA 语义扫描**（默认 `uia: true`）。当 Chromium/Electron 窗口暴露的 UIA 控件 `<= 6` 个时自动叠加 100px 标尺网格（`grid: "auto"`），并支持 `includeWindows: true` 返回当前可见桌面窗口列表。输出 `observation_id`、`window` 身份、`frame`（`scale_x`/`scale_y`）及交互元素清单（`@obsN:eM`，自动屏蔽密码明文）。
 2. **`glide_annotate`**：在透明点击穿透覆层上画像素级精准高亮框与标注文字。原生支持 UIA 语义元素引用（`box @obsN:eM #22d3ee`、`text @obsN:eM #22d3ee: 标签` —— 自动按精确 `rect_px` 严丝合缝贴齐，并在框上方/下方自动避让防截断），同时兼容物理像素坐标（`text X,Y` 左上角 `nw` 锚点）、移动虚拟光标或清空画布（不触发任何真实鼠标/键盘输入）。
 3. **`glide_control`**：单写者本地 `POST /batch` 流水线（带 `command_id` 幂等与 `generation` 防漂移）。支持跨窗口 `activate`、UTF-16 剪贴板原子直贴 `paste`、UIA 语义指令（`invoke @obsN:eM`、`focus`、`set_value field="..." value="..."`，无 pattern 时自动安全回退坐标点击）、标注混排与坐标 DSL。默认采用免打扰 `guardian: "auto"` 模式（带 120ms 虚拟光标滑行与青色点击涟漪，随时可通过全局双击 `Esc` 或顶部胶囊 **急停** 立即中止并取消当前回合，也支持 `--takeover` 开启晃动鼠标暂停）；也可随时切换为 `guardian: "confirm"` 两阶段本地确认。传入 `observeAfter: true` 可同回合带回稳定结果截图与 UIA 元素清单。
-4. **`glide_session`**：查询伴随服务健康状态与最近审计时间线（`state`）、运行环境自检（`doctor`）或触发全局急停（`stop`）；开启与恢复请在 DSH 前端胶囊菜单中操作。
+4. **`glide_ask`**：当用户语音指令有歧义或需补充选择时，直接在屏幕底部磨砂字幕卡上向用户追问并给出 **1–4 个可点击选项按钮**（支持鼠标点击或键盘确认），用户不用切回 DSH 即可一键回复让模型继续执行。
+5. **`glide_session`**：查询伴随服务健康状态与最近审计时间线（`state`）、运行环境自检（`doctor`）或触发全局急停（`stop`）；开启与恢复请在 DSH 前端胶囊菜单中操作。
 
 ---
 
@@ -183,16 +184,16 @@ node --test tests/dsl.test.mjs tests/plugin.test.mjs
 
 ---
 
-## 实时流式语音 & 桌面悬浮字幕（纯字幕静默回复）
+## 实时流式语音 & 语音回合桌面字幕（纯字幕静默回复 + 追问选项）
 
-点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可体验 Skydive 风格的**实时字幕交互**（默认开启 **桌面实时字幕**，AI 仅在桌面悬浮条实时出字、不发声打扰）：
-- **AI 回复桌面实时字幕（零额外 Key，兼容 DSH 全模型）**：通过 DSH 官方 `agent/assistant-stream` 事件流，将 DeepSeek 等任意模型的流式回复实时投影到屏幕底部半透明点击穿透字幕条（`CaptionBar`，支持 `WDA_EXCLUDEFROMCAPTURE` 截屏零污染），切到记事本/浏览器也能边看回答边协作，回复结束后自动淡出。
-- **三引擎实时流式语音转写（边说边出字幕）**：
-  - **本地离线实时流式（默认）**：基于 Win32 `winmm.dll` 16 kHz 录音 + `faster-whisper` 滑动窗口 + 能量 VAD，说话过程中每 ~0.85s 在桌面字幕条与输入框实时更新识别文字（可通过 `GLIDE_WHISPER_MODEL` 指定模型，国内可配 `HF_ENDPOINT` 镜像）。
-  - **阿里云百炼实时流式（国内极速）**：设置 `DASHSCOPE_API_KEY`（可选 `GLIDE_DASHSCOPE_MODEL=paraformer-realtime-v2`）自动启用 WebSocket 毫秒级流式转写。
-  - **Gemini Live 纯字幕伴随模式（静默回答）**：设置 `GLIDE_GEMINI_LIVE_KEY`（或 `GLIDE_VOICE_ENGINE=gemini-live` + `GEMINI_API_KEY`）自动接入 Gemini Live `BidiGenerateContent` WebSocket，强制 `responseModalities: ["TEXT"]`（**只出实时文字字幕，AI 不开口播报**），同时在桌面字幕条实时流式显示你说的话和 AI 的回答。
-  - **OpenAI 兼容 HTTP 回退**：也继续兼容 `GLIDE_STT_URL` + `GLIDE_STT_API_KEY`。
-- **无缝回填与带屏直发 / 插话**：支持 DSH 原生 `inputActions.insertText()` 光标插入、**语音带屏直发**与 **Steer 插话模式**（1.5s 幂等防重）。
+点击 DSH 对话输入框左侧 **「Glide 桌面」** 旁的 **麦克风图标** 即可体验 Skydive 风格的**语音实时字幕交互**（平时打字零打扰，仅在开语音说话时激活桌面字幕，AI 不发声）：
+- **开麦即亮字幕条 + 语音回合限定 AI 回复字幕**：点麦克风瞬间在屏幕底部亮起半透明点击穿透字幕条（`CaptionBar`，`WDA_EXCLUDEFROMCAPTURE` 截屏零污染），说话中实时流式出字；发送后，DSH 任意模型（如 DeepSeek）的回复通过 `agent/assistant-stream` 实时以字幕呈现。
+- **桌面追问与可点击选项卡（`glide_ask`）**：若 AI 没听懂你的语音要求，可直接调用 `glide_ask` 在桌面字幕卡弹出追问与 **1–4 个可点击选项**，点一下直接回传给 AI 继续执行，全程无需切回 DSH。
+- **DSH 菜单内置「语音设置」面板（无需配环境变量）**：点击 **「Glide 桌面」右侧菜单 → 「语音设置」**，即可直接选择引擎、粘贴 API Key（仅存本机 `~/.dsh/dsh-glide-prefs.json` 并脱敏展示）、一键开启 HF 国内镜像，以及点击 **「测试字幕条」** 立即预览效果：
+  - **本地离线实时流式（默认）**：`faster-whisper` + 能量 VAD 每 ~0.85s 实时更新字幕；
+  - **阿里云百炼实时流式**：选 `阿里云百炼实时 (DashScope)` 填入 Key 即可 <300ms 实时出字；
+  - **Gemini Live 纯字幕模式**：选 `Gemini Live 纯字幕` 填入 Key，强制 `responseModalities: ["TEXT"]`（只出文字字幕，AI 不出声）；
+  - **OpenAI 兼容接口**：填入接口 URL 与 Key 即可使用。
 
 ## 环境要求
 
